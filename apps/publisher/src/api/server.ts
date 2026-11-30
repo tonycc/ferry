@@ -33,6 +33,8 @@ const auditQuery = z.object({
 const logsQuery = z.object({ lines: z.coerce.number().int().min(1).max(1000).optional() });
 
 export interface ServerOptions {
+  /** 日志输出目标;不传时是 stdout 上的 JSON。终端里运行时由 main.ts 换成可读格式 */
+  logStream?: { write(chunk: string): void };
   /** 控制台构建结果所在目录,默认 apps/console/dist */
   consoleDir?: string;
   maxArchiveBytes: number;
@@ -55,6 +57,7 @@ export function buildServer(
 ): FastifyInstance {
   const app = Fastify({
     logger: {
+      ...(options.logStream ? { stream: options.logStream } : {}),
       serializers: {
         // 请求日志里的地址去掉设置向导的交接令牌(/setup?handoff=…),令牌不进日志
         req: (req) => ({

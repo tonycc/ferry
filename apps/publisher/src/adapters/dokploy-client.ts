@@ -79,9 +79,26 @@ export class DokployClient {
     });
     const text = await response.text();
     if (!response.ok) {
-      if (!quiet) this.logError(`Dokploy ${procedure} 返回 ${response.status}: ${text.slice(0, 2000)}`);
+      if (!quiet) this.logError(`Dokploy ${procedure} 返回 ${response.status}: ${describeErrorBody(text)}`);
       throw new DokployError(procedure, response.status);
     }
     return (text ? JSON.parse(text) : undefined) as T;
   }
+}
+
+/**
+ * 接口报错时记进日志的响应内容。Dokploy 的校验错误是一大段 JSON,只留 message 和出错的字段;
+ * 其他内容原样保留前 2000 个字符
+ */
+export function describeErrorBody(text: string): string {
+  try {
+    const body = JSON.parse(text) as { message?: unknown; data?: { zodError?: { fieldErrors?: Record<string, string[]> } } };
+    if (typeof body.message === "string") {
+      const fields = Object.entries(body.data?.zodError?.fieldErrors ?? {}).map(([field, errors]) => `${field}: ${errors.join(";")}`);
+      return fields.length > 0 ? `${body.message}(${fields.join(",")})` : body.message;
+    }
+  } catch {
+    // 不是 JSON,原样记
+  }
+  return text.slice(0, 2000);
 }
