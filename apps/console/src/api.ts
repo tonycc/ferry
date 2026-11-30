@@ -89,6 +89,9 @@ export interface ReleaseSummary {
   createdAt: string;
   finishedAt?: string;
   error?: { stage: ReleaseState; type: string; message: string; hint?: string };
+  /** 发起这次发布或回滚的人;转交过的应用里较早的记录是前任负责人 */
+  initiatorId: string;
+  initiatorName: string;
 }
 
 export interface AppDetail extends MyAppView {
@@ -105,6 +108,21 @@ export interface AppDetail extends MyAppView {
   releases: ReleaseSummary[];
 }
 
+/** 转交弹窗:现负责人和可以转给的在职同事 */
+export interface TransferCandidates {
+  owner: { id: string; name: string; active: boolean; departmentNames: string[] };
+  /** 应用在线:新负责人的在线应用满了就不能转 */
+  online: boolean;
+  maxAppsPerUser: number;
+  candidates: { id: string; name: string; departmentIds: string[]; departmentNames: string[]; quotaFull: boolean }[];
+}
+
+export interface TransferResult {
+  name: string;
+  ownerId: string;
+  ownerName: string;
+}
+
 export interface ReleaseView {
   releaseId: string;
   state: ReleaseState;
@@ -115,6 +133,8 @@ export interface ReleaseView {
 export interface AdminAppView extends AppView {
   ownerId: string;
   ownerName: string;
+  /** false:负责人已离职,应用要转交给别人 */
+  ownerActive: boolean;
   departmentNames: string[];
   createdAt: string;
   unpublishedAt?: string;
@@ -132,6 +152,8 @@ export type AuditAction =
   | "app.disable"
   | "app.enable"
   | "app.delete"
+  | "app.transfer"
+  | "app.download"
   | "token.create"
   | "token.revoke"
   | "password.reset"

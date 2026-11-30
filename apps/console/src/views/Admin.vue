@@ -1,17 +1,20 @@
 <script setup lang="ts">
-import { CopyDocument, Refresh, Search, TopRight } from "@element-plus/icons-vue";
+import { CopyDocument, Refresh, Search, Switch, TopRight } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, ref } from "vue";
+import { useRoute } from "vue-router";
 import { api, ApiError, type AdminAppView, type Visibility } from "../api";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
 import StatCards, { type StatKey } from "../components/StatCards.vue";
 import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
+import TransferDialog from "../components/TransferDialog.vue";
 import VisibilityChip from "../components/VisibilityChip.vue";
 import { useLocalPagination } from "../composables/useLocalPagination";
 import { appStatKey, appStatus, relativeTime, time, VISIBILITY } from "../labels";
 
+const route = useRoute();
 const apps = ref<AdminAppView[]>([]);
 const loading = ref(true);
 const refreshing = ref(false);
@@ -20,6 +23,14 @@ const filter = ref("");
 const visibilityFilter = ref<Visibility | "">("");
 /** 点统计卡片只看这一种状态的应用,再点一次取消 */
 const stat = ref<StatKey>();
+/** 只看负责人已离职的应用(要转交给别人);?gone=1 打开时直接筛好 */
+const goneOnly = ref(route.query.gone === "1");
+/** 只看某个人负责的应用(人员页标记离职前“先去转交”跳过来,?owner=<ID>) */
+const ownerFilter = ref(typeof route.query.owner === "string" ? route.query.owner : "");
+const ownerFilterName = computed(() => apps.value.find((a) => a.ownerId === ownerFilter.value)?.ownerName ?? ownerFilter.value);
+/** 正在转交的应用 */
+const transferring = ref<AdminAppView>();
+const transferOpen = ref(false);
 const deleting = ref<string>();
 const acting = ref<{ name: string; action: "disable" | "enable" }>();
 const busy = computed(() => !!deleting.value || !!acting.value);
@@ -30,6 +41,8 @@ const counts = computed(() => {
   return result;
 });
 
+const goneCount = computed(() => apps.value.filter((a) => !a.ownerActive).length);
+
 const companyVisibleCount = computed(
   () => apps.value.filter((a) => a.visibility === "company" && a.live && !a.disabled && !a.unpublished).length,
 );
@@ -39,17 +52,28 @@ const shown = computed(() => {
   return apps.value
     .filter((a) => !stat.value || appStatKey(a) === stat.value)
     .filter((a) => !visibilityFilter.value || a.visibility === visibilityFilter.value)
+    .filter((a) => !goneOnly.value || !a.ownerActive)
+    .filter((a) => !ownerFilter.value || a.ownerId === ownerFilter.value)
     .filter((a) => !q || [a.name, a.ownerName, ...a.departmentNames].some((t) => t.toLowerCase().includes(q)))
     .sort((a, b) => appStatus(a)[2] - appStatus(b)[2] || a.name.localeCompare(b.name));
 });
 
-const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [filter, stat, visibilityFilter]);
-const filtering = computed(() => !!filter.value.trim() || !!stat.value || !!visibilityFilter.value);
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [filter, stat, visibilityFilter, goneOnly, ownerFilter]);
+const filtering = computed(
+  () => !!filter.value.trim() || !!stat.value || !!visibilityFilter.value || goneOnly.value || !!ownerFilter.value,
+);
 
 function resetFilters() {
   filter.value = "";
   stat.value = undefined;
   visibilityFilter.value = "";
+  goneOnly.value = false;
+  ownerFilter.value = "";
+}
+
+function openTransfer(app: AdminAppView) {
+  transferring.value = app;
+  transferOpen.value = true;
 }
 
 async function load(manual = false) {
@@ -166,9 +190,19 @@ onMounted(() => void load());
             <el-select v-model="visibilityFilter" clearable placeholder="全部可见范围" style="width: 150px">
               <el-option v-for="(label, key) in VISIBILITY" :key="key" :value="key" :label="label" />
             </el-select>
+            <el-tag v-if="ownerFilter" closable @close="ownerFilter = ''">负责人：{{ ownerFilterName }}</el-tag>
             <el-button v-if="filtering" link type="primary" @click="resetFilters">重置筛选</el-button>
           </div>
           <div class="filter-bar">
+            <el-button
+              v-if="goneCount > 0 || goneOnly"
+              plain
+              :type="goneOnly ? 'warning' : undefined"
+              :aria-pressed="goneOnly"
+              @click="goneOnly = !goneOnly"
+            >
+              负责人已离职：{{ goneCount }} 个
+            </el-button>
             <el-button
               v-if="companyVisibleCount > 0"
               plain
@@ -205,7 +239,14 @@ onMounted(() => void load());
               </div>
             </template>
           </el-table-column>
-          <el-table-column prop="ownerName" label="负责人" width="110" />
+          <el-table-column label="负责人" width="130">
+            <template #default="{ row }">
+              <span class="owner-cell">
+                {{ row.ownerName }}
+                <span v-if="!row.ownerActive" class="gone-tag">已离职</span>
+              </span>
+            </template>
+          </el-table-column>
           <el-table-column label="负责人部门" min-width="140">
             <template #default="{ row }">{{ row.departmentNames.join("、") || "—" }}</template>
           </el-table-column>
@@ -234,8 +275,16 @@ onMounted(() => void load());
               <span class="status-note" :title="time(row.createdAt)">{{ relativeTime(row.createdAt) }}</span>
             </template>
           </el-table-column>
-          <el-table-column width="150" align="right">
+          <el-table-column width="220" align="right">
             <template #default="{ row }">
+              <el-button
+                size="small"
+                :icon="Switch"
+                :type="row.ownerActive ? undefined : 'warning'"
+                :plain="!row.ownerActive"
+                :disabled="busy"
+                @click="openTransfer(row)"
+              >转交</el-button>
               <el-button
                 v-if="row.disabled"
                 size="small"
@@ -272,6 +321,16 @@ onMounted(() => void load());
         />
       </div>
     </template>
+
+    <TransferDialog
+      v-if="transferring"
+      v-model="transferOpen"
+      :app-name="transferring.name"
+      :visibility="transferring.visibility"
+      :disabled="transferring.disabled"
+      as-admin
+      @done="load()"
+    />
   </section>
 </template>
 
@@ -279,4 +338,6 @@ onMounted(() => void load());
 .ext-icon { font-size: 12px; color: var(--color-text-muted); }
 .audit-link:hover { color: var(--color-brand); }
 .reason-text { color: #B91C1C; }
+.owner-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
+.gone-tag { padding: 0 8px; border-radius: 999px; background: #FFF7ED; color: #9A3412; font-size: 11px; font-weight: 600; line-height: 1.8; }
 </style>

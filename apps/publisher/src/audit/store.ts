@@ -28,6 +28,13 @@ export const AUDIT_ACTIONS = [
   "app.enable",
   /** 管理员彻底删除(发起;中途失败后重试会再记一条) */
   "app.delete",
+  /**
+   * 转交负责人(负责人本人或管理员):detail.from、detail.to 是前后负责人的 ID,fromName、toName 是当时的姓名,
+   * byAdmin 为 true 表示管理员操作,reason 是管理员填写的原因。记录里的应用负责人是转交前的
+   */
+  "app.transfer",
+  /** 负责人下载代码包;detail.version 是下载的版本,detail.via 是 console 或 agent */
+  "app.download",
   /** 个人令牌 */
   "token.create",
   "token.revoke",

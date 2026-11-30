@@ -85,6 +85,19 @@ export function createMcpServer(service: PublisherService, user: User): McpServe
   );
 
   server.registerTool(
+    "download_app",
+    {
+      description:
+        "下载应用在线版本的代码(已下线的应用是最后一次上线的版本),返回一次性的 downloadUrl。" +
+        "用户要修改一个本地找不到源码的应用时(例如别人转交给他的应用)先调用:" +
+        '用 HTTP GET 下载 zip,例如 curl -fo app.zip "<downloadUrl>",解压到一个新目录,在那里修改后照常发布。' +
+        "downloadUrl 只能用一次,10 分钟后过期,失效后重新调用本工具。只有负责人能下载。",
+      inputSchema: { name: z.string().describe("应用名") },
+    },
+    ({ name }) => respond(() => service.prepareDownload(user, name)),
+  );
+
+  server.registerTool(
     "get_app_logs",
     {
       description:

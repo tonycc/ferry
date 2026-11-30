@@ -111,6 +111,10 @@ export type MarkUnpublishedResult =
   | { ok: true; app: AppRecord; alreadyDone: boolean; firstAttempt: boolean }
   | { ok: false; reason: "not_found" | "in_progress" };
 
+export type TransferAppResult =
+  | { ok: true; app: AppRecord }
+  | { ok: false; reason: "not_found" | "stale_owner" | "same_owner" | "in_progress" | "quota_exceeded" };
+
 export type StoreMutation =
   | { kind: "app"; appName: string; host?: string }
   | { kind: "release"; appName: string };
@@ -140,6 +144,16 @@ export interface Store {
    * 原子地检查没有进行中的发布单并将应用标记为已下线,防止下线与发布并发交叉。
    */
   markAppUnpublished(appName: string, ownerId: string, at: Date): Promise<MarkUnpublishedResult>;
+  /**
+   * 转交负责人:原子地确认负责人仍是 expectedOwnerId、没有进行中的发布单、(应用在线时)新负责人的在线应用没满,
+   * 再改负责人,并删掉这个应用还没用过的上传凭据(原负责人手里的上传地址随之作废)。
+   * 锁的顺序和 prepareAppSlot、startRelease 一样:先新负责人,再应用
+   */
+  transferApp(
+    appName: string,
+    toOwnerId: string,
+    options: { expectedOwnerId: string; maxActiveByOwner: number },
+  ): Promise<TransferAppResult>;
   /** 删除应用和它的全部发布记录、上传凭据、密钥(管理员删除应用时);之后应用名可以被重新使用 */
   deleteApp(name: string): Promise<void>;
 
@@ -293,6 +307,8 @@ export class MemoryStore implements Store {
       const next = {
         ...copy(app),
         host: current.host,
+        // 负责人只由 transferApp 修改;发布流程写回的是较早读到的快照,不能把转交改回去(和 Postgres 实现一致)
+        ownerId: current.ownerId,
         visibility: current.visibilityPinned ? current.visibility : app.visibility,
         // 名单只由 setAppVisibility 修改;发布流程写回的是较早读到的快照,不能用它覆盖(和 Postgres 实现一致)
         audience: current.audience,
@@ -336,6 +352,35 @@ export class MemoryStore implements Store {
     if (result.ok && !result.alreadyDone) {
       this.emit({ kind: "app", appName, host: result.app.host });
     }
+    return result;
+  }
+
+  async transferApp(
+    appName: string,
+    toOwnerId: string,
+    options: { expectedOwnerId: string; maxActiveByOwner: number },
+  ): Promise<TransferAppResult> {
+    const result = await this.withLock(`owner:${toOwnerId}`, () =>
+      this.withLock(`app:${appName}`, async (): Promise<TransferAppResult> => {
+        const current = this.apps.get(appName);
+        if (!current) return { ok: false, reason: "not_found" };
+        if (current.ownerId !== options.expectedOwnerId) return { ok: false, reason: "stale_owner" };
+        if (current.ownerId === toOwnerId) return { ok: false, reason: "same_owner" };
+        for (const existing of this.releases.values()) {
+          if (existing.appName === appName && !isTerminal(existing.state)) return { ok: false, reason: "in_progress" };
+        }
+        if (!current.unpublishedAt) {
+          const active = [...this.apps.values()].filter((a) => a.ownerId === toOwnerId && !a.unpublishedAt).length;
+          if (active >= options.maxActiveByOwner) return { ok: false, reason: "quota_exceeded" };
+        }
+        current.ownerId = toOwnerId;
+        for (const [key, upload] of this.uploads) {
+          if (upload.appName === appName && !upload.receivedAt) this.uploads.delete(key);
+        }
+        return { ok: true, app: copy(current) };
+      }),
+    );
+    if (result.ok) this.emit({ kind: "app", appName, host: result.app.host });
     return result;
   }
 
