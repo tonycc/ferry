@@ -547,7 +547,8 @@ onBeforeUnmount(() => {
                 <span class="hero-app-name">{{ app.name }}</span>
                 <StatusTag :type="appStatus(app)[1]" :pulse="reachable || running">{{ appStatus(app)[0] }}</StatusTag>
                 <VisibilityChip :value="app.visibility" />
-                <span v-if="!isOwner" class="team-tag" title="你是负责人的上级（部门负责人），可以查看并调整谁能看">下级的应用</span>
+                <span v-if="app.viewerRole === 'manager'" class="team-tag" title="你是负责人的上级（部门负责人），可以查看并调整谁能看">下级的应用</span>
+                <span v-else-if="app.viewerRole === 'admin'" class="team-tag" title="你是平台管理员，可以查看并调整谁能看；发布、回滚、日志和密钥只有负责人能操作">管理员查看</span>
               </div>
               <div class="hero-url-row">
                 <a v-if="reachable" class="url-link" :href="app.url" target="_blank" rel="noopener">

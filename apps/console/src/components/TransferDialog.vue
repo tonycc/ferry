@@ -5,7 +5,7 @@ import { computed, ref, watch } from "vue";
 import { api, type TransferCandidates, type TransferResult, type Visibility } from "../api";
 
 /**
- * 转交负责人的弹窗。负责人本人(应用详情)和管理员(管理全部应用)共用:
+ * 转交负责人的弹窗。负责人本人(应用详情)和管理员(管理应用)共用:
  * 名单从 /api/apps/:name/transfer 读(在职的人,不含现负责人;名额满了的标出来不能选),
  * 选中后说明转交会带来什么变化,确认后立即生效,不需要接收人确认。
  * 管理员转交时可以填原因(写进审计日志和通知)
@@ -15,7 +15,7 @@ const props = defineProps<{
   appName: string;
   visibility: Visibility;
   disabled?: boolean;
-  /** 管理员在“管理全部应用”里转交:显示现负责人和原因输入框,说明写给管理员看 */
+  /** 管理员在“管理应用”里转交:显示现负责人和原因输入框,说明写给管理员看 */
   asAdmin?: boolean;
 }>();
 const emit = defineEmits<{ done: [result: TransferResult] }>();

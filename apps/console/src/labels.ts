@@ -169,7 +169,8 @@ export function auditDetail(e: AuditEvent): string {
         `${VISIBILITY[d.from as Visibility] ?? d.from} → ${VISIBILITY[d.to as Visibility] ?? d.to}` +
         (d.source === "app.yaml" ? "(发布时按 app.yaml 设置)" : "") +
         audienceText(d.audience) +
-        (d.byManager ? "(上级修改)" : "")
+        (d.byManager ? "(上级修改)" : "") +
+        (d.byAdmin ? "(管理员修改)" : "")
       );
     case "secret.set":
     case "secret.delete":
