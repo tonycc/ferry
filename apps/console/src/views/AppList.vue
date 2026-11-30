@@ -6,7 +6,7 @@ import { useRouter } from "vue-router";
 import { api, type MyAppView } from "../api";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
-import StatCards, { type StatKey } from "../components/StatCards.vue";
+import type { StatKey } from "../components/StatCards.vue";
 import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
 import VisibilityChip from "../components/VisibilityChip.vue";
@@ -24,7 +24,7 @@ watch(hasTeam, (has) => {
 });
 const loading = ref(true);
 const refreshing = ref(false);
-/** 点统计卡片只看这一种状态的应用,再点一次取消 */
+/** 按状态筛选;undefined 是全部 */
 const stat = ref<StatKey>();
 const keyword = ref("");
 const viewMode = ref<"cards" | "table">(localStorage.getItem("ferry:apps-view") === "table" ? "table" : "cards");
@@ -40,12 +40,18 @@ const counts = computed(() => {
   return result;
 });
 
-const STAT_LABEL: Record<StatKey, string> = {
-  live: "在线运行的应用",
-  pending: "未上线的应用",
-  offline: "已下线的应用",
-  disabled: "已停用的应用",
-};
+/** 工具栏上的状态筛选,顺序即显示顺序 */
+const STATUS_FILTERS: { key: StatKey; label: string }[] = [
+  { key: "live", label: "在线" },
+  { key: "pending", label: "未上线" },
+  { key: "offline", label: "已下线" },
+  { key: "disabled", label: "已停用" },
+];
+/** el-radio-group 的值不能是 undefined,用 "all" 表示全部 */
+const statFilter = computed({
+  get: () => stat.value ?? "all",
+  set: (value: StatKey | "all") => (stat.value = value === "all" ? undefined : value),
+});
 
 const scoped = computed(() =>
   apps.value.filter((a) => scope.value === "all" || (scope.value === "mine" ? a.isOwner : !a.isOwner)),
@@ -93,7 +99,6 @@ onMounted(() => void load());
 
 <template>
   <section class="ops-page">
-    <StatCards v-if="apps.length > 0" :counts="counts" :selected="stat" @select="(k) => (stat = k)" />
 
     <!-- 新手零应用极速上手引导 -->
     <div v-if="!loading && apps.length === 0" class="content-panel onboarding">
@@ -145,24 +150,41 @@ onMounted(() => void load());
 
     <!-- 应用列表面板 -->
     <div v-else class="content-panel" v-loading="loading">
+      <!-- 筛选和操作栏:左边筛选(状态、负责人、搜索),右边操作 -->
       <div class="panel-toolbar">
         <div class="filter-bar">
-          <div class="panel-title">{{ stat ? STAT_LABEL[stat] : "全部应用" }}</div>
-          <el-button v-if="stat" link type="primary" @click="stat = undefined">查看全部</el-button>
-        </div>
-        <div class="filter-bar">
-          <el-radio-group v-if="hasTeam" v-model="scope" title="你是部门负责人:下级员工的应用也列在这里，可以查看和调整谁能看">
-            <el-radio-button value="all">全部</el-radio-button>
-            <el-radio-button value="mine">我负责的</el-radio-button>
-            <el-radio-button value="team">下级的</el-radio-button>
+          <el-radio-group v-model="statFilter" aria-label="按状态筛选">
+            <el-radio-button value="all">全部 <span class="filter-count">{{ scoped.length }}</span></el-radio-button>
+            <el-radio-button
+              v-for="f in STATUS_FILTERS"
+              :key="f.key"
+              :value="f.key"
+              :disabled="counts[f.key] === 0 && stat !== f.key"
+            >
+              <span class="status-dot" :class="f.key" />{{ f.label }} <span class="filter-count">{{ counts[f.key] }}</span>
+            </el-radio-button>
           </el-radio-group>
+          <el-select
+            v-if="hasTeam"
+            v-model="scope"
+            style="width: 120px"
+            aria-label="按负责人筛选"
+            title="你是部门负责人：下级员工的应用也列在这里，可以查看和调整谁能看"
+          >
+            <el-option value="all" label="全部负责人" />
+            <el-option value="mine" label="我负责的" />
+            <el-option value="team" label="下级的" />
+          </el-select>
           <el-input
             v-model="keyword"
             clearable
             :prefix-icon="Search"
-            :placeholder="hasTeam ? '搜索应用名、访问地址或负责人' : '搜索应用名或访问地址'"
-            style="width: 240px"
+            :placeholder="hasTeam ? '搜索应用名、地址或负责人' : '搜索应用名或访问地址'"
+            style="width: 220px"
           />
+          <el-button v-if="filtering" link type="primary" @click="resetFilters">重置</el-button>
+        </div>
+        <div class="filter-bar">
           <div class="view-switch" role="group" aria-label="切换视图">
             <button type="button" :class="{ active: viewMode === 'cards' }" :aria-pressed="viewMode === 'cards'" aria-label="卡片视图" title="卡片视图" @click="setViewMode('cards')">
               <el-icon><Grid /></el-icon>
@@ -171,7 +193,7 @@ onMounted(() => void load());
               <el-icon><List /></el-icon>
             </button>
           </div>
-          <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
+          <el-button :icon="Refresh" :loading="refreshing" title="刷新" aria-label="刷新" @click="load(true)" />
           <el-button type="primary" :icon="Key" @click="router.push('/tokens')">配置 Agent 令牌</el-button>
         </div>
       </div>
@@ -323,6 +345,20 @@ onMounted(() => void load());
 <style scoped>
 :deep(.clickable) { cursor: pointer; }
 
+.filter-count { margin-left: 2px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
+:deep(.el-radio-button.is-active) .filter-count { color: inherit; opacity: 0.85; }
+.status-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+.status-dot.live { background: #10B981; }
+.status-dot.pending { background: #F59E0B; }
+.status-dot.offline { background: #94A3B8; }
+.status-dot.disabled { background: #EF4444; }
 .view-switch {
   display: inline-flex;
   padding: 3px;
@@ -352,11 +388,10 @@ onMounted(() => void load());
 /* ---- 卡片网格 ---- */
 .app-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  /* 每行放几张卡片随宽度自动调整:每张至少 300px,剩余空间平均分给各列 */
+  grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
   gap: 14px;
 }
-@media (max-width: 1120px) { .app-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-@media (max-width: 680px) { .app-grid { grid-template-columns: 1fr; } }
 
 .app-card {
   display: flex;
