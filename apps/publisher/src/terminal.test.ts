@@ -36,6 +36,20 @@ describe("formatPinoLine", () => {
     expect(line({ msg: "request completed", reqId: "req-3", res: { statusCode: 503 } })).toBe("09:05:07 ERROR GET /healthz 503");
   });
 
+  it("request errored:同样取出方法和路径并删掉记录,带上出错原因", () => {
+    const requests = new Map<string, { method?: string; url?: string }>();
+    const line = (record: object) => formatPinoLine(JSON.stringify({ time: at, ...record }), false, requests);
+    line({ level: 30, msg: "incoming request", reqId: "req-9", req: { method: "GET", url: "/api/apps" } });
+    expect(line({ level: 50, msg: "request errored", reqId: "req-9", res: { statusCode: 200 }, err: { message: "socket hang up" } })).toBe(
+      "09:05:07 ERROR GET /api/apps 200 出错: socket hang up",
+    );
+    expect(requests.size).toBe(0);
+    line({ level: 30, msg: "incoming request", reqId: "req-10", req: { method: "GET", url: "/healthz" } });
+    expect(line({ level: 50, msg: "request errored", reqId: "req-10", res: { statusCode: 200 }, err: { message: "aborted" } })).toBe(
+      "09:05:07 ERROR GET /healthz 200 出错: aborted",
+    );
+  });
+
   it("错误带上堆栈;不是 JSON 的行原样输出", () => {
     const line = formatPinoLine(JSON.stringify({ level: 50, time: at, msg: "出错", err: { message: "boom", stack: "Error: boom\n    at x" } }));
     expect(line).toBe("09:05:07 ERROR 出错\nError: boom\n    at x");
@@ -49,7 +63,8 @@ describe("StartupNotices", () => {
     const notices = new StartupNotices(false, (line) => printed.push(line));
     notices.warn("短句", "完整说明");
     notices.warn("只有一句");
-    expect(printed).toEqual(["完整说明", "只有一句"]);
+    notices.info("设置码在某文件");
+    expect(printed).toEqual(["完整说明", "只有一句", "设置码在某文件"]);
     expect(notices.warnings.map((w) => w.summary)).toEqual(["短句", "只有一句"]);
   });
 });
@@ -112,6 +127,13 @@ describe("formatStartupSummary", () => {
     expect(text).not.toContain("登录网关");
     expect(text).toContain("警告(1)");
     expect(text).toContain("· 未设置 SECRETS_KEY");
+  });
+
+  it("登录网关:配好但有应用域名没挂上时提示", () => {
+    expect(formatStartupSummary({ ...base, gatewayIssue: "1 个在线应用的域名没能挂上登录网关,这些应用可能不用登录就能访问" })).toContain(
+      "登录网关  已就绪,但1 个在线应用的域名没能挂上登录网关",
+    );
+    expect(formatStartupSummary({ ...base, gateway: "retrying" })).toContain("配置失败,每分钟重试");
   });
 
   it("设了 AGENT_URL:上传和 MCP 用它,不再提示", () => {

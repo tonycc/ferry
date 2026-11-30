@@ -75,15 +75,18 @@ export function formatPinoLine(
     if (record.reqId !== undefined && record.req) requests.set(String(record.reqId), record.req);
     return undefined;
   }
-  if (record.msg === "request completed" && record.res) {
+  // 响应出错(如客户端中途断开)时 Fastify 记的是 request errored,同样要按 reqId 取出并删掉
+  if ((record.msg === "request completed" || record.msg === "request errored") && record.res) {
     const req = record.req ?? (record.reqId === undefined ? undefined : requests.get(String(record.reqId)));
     if (record.reqId !== undefined) requests.delete(String(record.reqId));
     const status = record.res.statusCode ?? 0;
-    if (status < 400 && req?.url?.split("?")[0] === "/healthz") return undefined;
+    if (record.msg === "request completed" && status < 400 && req?.url?.split("?")[0] === "/healthz") return undefined;
     const ms = record.responseTime === undefined ? "" : ` ${Math.round(record.responseTime)}ms`;
     const statusText = paint(color, status >= 500 ? "31" : status >= 400 ? "33" : "32", String(status));
-    const text = `${req?.method ?? ""} ${req?.url ?? ""} ${statusText}${ms}`.trim();
-    return formatLine(status >= 500 ? 50 : 30, text, { time, color });
+    let text = `${req?.method ?? ""} ${req?.url ?? ""} ${statusText}${ms}`.trim();
+    const errored = record.msg === "request errored";
+    if (errored) text += ` 出错: ${record.err?.message ?? "未知错误"}`;
+    return formatLine(errored || status >= 500 ? 50 : 30, text, { time, color });
   }
   let message = record.msg ?? "";
   const extra = Object.entries(record).filter(([key]) => !BASE_FIELDS.has(key));
@@ -124,6 +127,11 @@ export class StartupNotices {
     this.warnings.push({ summary, detail });
     this.print(this.pretty ? formatLine(40, detail, { color: useColor(process.stderr) }) : detail);
   }
+
+  /** 需要看到、但不算警告的启动信息(比如设置码在哪个文件):只输出,不进摘要的警告列表 */
+  info(message: string): void {
+    this.print(this.pretty ? formatLine(30, message, { color: useColor(process.stderr) }) : message);
+  }
 }
 
 /** 数据库地址只显示主机、端口和库名,不显示用户名和密码 */
@@ -150,6 +158,8 @@ export interface StartupSummary {
   platform: string;
   /** undefined:没接 Dokploy,不配置登录网关 */
   gateway?: "ready" | "retrying";
+  /** 网关配好了但有问题,比如有应用的域名没挂上网关(这些应用可能不用登录就能访问) */
+  gatewayIssue?: string;
   scanner: string;
   notifier: string;
   resumed: number;
@@ -183,7 +193,13 @@ export function formatStartupSummary(info: StartupSummary, color = false): strin
   rows.push(["数据存储", info.storage]);
   rows.push(["部署平台", info.platform]);
   if (info.gateway) {
-    rows.push(["登录网关", info.gateway === "ready" ? "已就绪" : paint(color, "33", "配置失败,每分钟重试(见上方日志)")]);
+    const status =
+      info.gateway === "retrying"
+        ? paint(color, "33", "配置失败,每分钟重试(见上方日志)")
+        : info.gatewayIssue
+          ? paint(color, "33", `已就绪,但${info.gatewayIssue}`)
+          : "已就绪";
+    rows.push(["登录网关", status]);
   }
   rows.push(["密钥扫描", info.scanner]);
   rows.push(["通知", info.notifier]);

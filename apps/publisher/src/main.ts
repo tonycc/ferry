@@ -84,7 +84,7 @@ let completed = instance.initialized;
 if (instance.initialized) {
   await removeSetupCodeFile(config.SETUP_CODE_FILE);
 } else {
-  await ensureSetupCode(setupStore, config.SETUP_CODE_FILE, (m) => console.warn(m));
+  await ensureSetupCode(setupStore, config.SETUP_CODE_FILE, (m) => notices.info(m));
   if (instance.switched) {
     notices.warn("设置向导还没完成", "已切到正式地址、设置向导还没完成:Ferry 照常运行,向导(/setup)也开放");
   } else {
@@ -160,8 +160,15 @@ const alerts = new Alerts(adapters.notifier, () => [...new Set([...adminIds, ...
 const ferryUrl = instance.publicUrl ?? `http://127.0.0.1:${config.PORT}`;
 // agent 上传代码包用的地址:agent 和浏览器访问 Ferry 的地址不同(如 agent 在容器里)时单独设置
 const agentUrl = config.AGENT_URL ?? ferryUrl;
-// 没设 PUBLIC_URL 和 AGENT_URL 时只有本机直接运行的 agent 能访问上传地址:本机开发的正常情况,在启动摘要的上传地址后面提示。
-// agent 在 Docker 容器里时设 AGENT_URL(如 http://host.docker.internal:8081);不要改 PUBLIC_URL,浏览器登录要用它
+// 没设 PUBLIC_URL 和 AGENT_URL 时只有本机直接运行的 agent 能访问上传地址:本机开发的正常情况,终端里在启动摘要的上传地址后面提示;
+// 不在终端里(没有摘要)时单独输出一条。agent 在 Docker 容器里时设 AGENT_URL;不要改 PUBLIC_URL,浏览器登录要用它
+const localOnlyUpload = !instance.publicUrl && !config.AGENT_URL;
+if (instance.initialized && localOnlyUpload && !pretty) {
+  console.warn(
+    `未设置 PUBLIC_URL:上传地址和控制台地址用 ${ferryUrl},只有本机直接运行的 agent 能访问上传地址。` +
+      "agent 在 Docker 容器里时,设 AGENT_URL 为它访问 Ferry 用的地址(如 http://host.docker.internal:8081);不要改 PUBLIC_URL,浏览器登录要用它",
+  );
+}
 
 // 审计日志(任务 3.3):操作人的姓名在记录时从组织架构查好存下来
 const audit = new AuditLog(auditStore, directory);
@@ -212,8 +219,9 @@ setInterval(() => {
 if (instance.initialized && !config.DATABASE_URL && directory.adminIds().length === 0) {
   const { userId } = await organization.bootstrapAdmin({ name: "管理员", mobile: "13800000000" });
   const password = await auth.resetPassword(undefined, userId);
+  // 密码只在这里输出一次,摘要里不重复
   notices.warn(
-    `临时管理员:手机号 13800000000,初始密码 ${password}`,
+    "临时管理员:手机号 13800000000,初始密码见上方",
     `管理员(手机号 13800000000)的初始密码:${password}(内存存储,只用于本地试用;第一次登录后要改)`,
   );
 } else if (instance.initialized && adminIds.size === 0 && directory.adminIds().length === 0) {
@@ -318,13 +326,20 @@ await server.listen({ port: config.PORT, host: config.HOST });
 // 还没切到正式地址时不碰 Traefik 和已有应用:那时还没有正式域名,登录网关也不工作。
 // 切换之后、向导完成之前就要做:第 6 步的自检要走登录网关
 let gatewayReady: boolean | undefined;
+// 首次配置时的问题(比如有应用的域名没挂上网关),写进启动摘要
+let gatewayIssue: string | undefined;
 if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "dokploy") {
   gatewayReady = await setupGateway(
     adapters.platform,
     service,
     authAddress,
     { info: (m) => server.log.info(m), error: (m) => server.log.error(m) },
-    { onStatus: (error) => alerts.jobStatus("登录网关配置", error) },
+    {
+      onStatus: (error) => {
+        if (gatewayReady === undefined) gatewayIssue = error;
+        return alerts.jobStatus("登录网关配置", error);
+      },
+    },
   );
   // 网关容器被重建(升级 Dokploy、改 Traefik 设置)后,它接入的应用网络会丢,应用全成 502。
   // 每分钟查一次(只是一次接口调用;缺了才去服务器上接),出事后最多一分钟恢复
@@ -393,12 +408,13 @@ if (pretty) {
         listen: `${config.HOST}:${config.PORT}`,
         ferryUrl,
         agentUrl,
-        localOnlyUpload: !instance.publicUrl && !config.AGENT_URL,
+        localOnlyUpload,
         setupCodeFile: instance.initialized ? undefined : config.SETUP_CODE_FILE,
         appsUrl: `${instance.appsUrlScheme}://<应用名>.${instance.appsDomain}`,
         storage: config.DATABASE_URL ? describeDatabase(config.DATABASE_URL) : "内存(重启后丢失)",
         platform: config.FERRY_PLATFORM === "dokploy" ? `Dokploy ${config.DOKPLOY_URL}` : "假平台(FERRY_PLATFORM=fake,不会真的部署)",
         gateway: gatewayReady === undefined ? undefined : gatewayReady ? "ready" : "retrying",
+        gatewayIssue: gatewayReady ? gatewayIssue : undefined,
         scanner: scannerStatus,
         notifier: config.NOTIFY_VIA === "log" ? "写进服务日志" : "不记录(未设置 NOTIFY_VIA)",
         resumed: resumed.length,
