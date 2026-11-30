@@ -28,22 +28,28 @@ const PASSWORD: Record<AdminUser["password"], [string, "info" | "warning" | "suc
 const departmentName = computed(() => new Map(departments.value.map((d) => [d.id, d.name])));
 const namesOf = (u: AdminUser) => u.departmentIds.map((id) => departmentName.value.get(id) ?? id);
 
-/** 每个人担任负责人的部门(部门页设置;离职时自动去掉) */
+/** 每个人担任负责人的部门(部门页设置;离职时自动去掉)。不同上级下有同名部门时带上上级部门,如“华东事业部 / 综合组” */
 const managedDepartments = computed(() => {
+  const nameCount = new Map<string, number>();
+  for (const d of departments.value) nameCount.set(d.name, (nameCount.get(d.name) ?? 0) + 1);
+  const label = (d: AdminDepartment) => {
+    const parent = d.parentId ? departmentName.value.get(d.parentId) : undefined;
+    return (nameCount.get(d.name) ?? 0) > 1 && parent ? `${parent} / ${d.name}` : d.name;
+  };
   const result = new Map<string, string[]>();
   for (const d of departments.value) {
-    for (const id of d.managerIds ?? []) result.set(id, [...(result.get(id) ?? []), d.name]);
+    for (const id of d.managerIds ?? []) result.set(id, [...(result.get(id) ?? []), label(d)]);
   }
   return result;
 });
 const managedOf = (u: AdminUser) => managedDepartments.value.get(u.id) ?? [];
 
-/** 角色:平台管理员、部门负责人可以兼任;两者都不是的是员工 */
+/** 角色:平台管理员、部门负责人可以兼任;两者都不是的在职人员是员工。已离职的人没有角色 */
 type Role = "admin" | "manager" | "staff";
 const ROLE_LABEL: Record<Role, string> = { admin: "平台管理员", manager: "部门负责人", staff: "员工" };
 const roleFilter = ref<Role | "">("");
 const hasRole = (u: AdminUser, role: Role) =>
-  role === "admin" ? u.isAdmin : role === "manager" ? managedOf(u).length > 0 : !u.isAdmin && managedOf(u).length === 0;
+  role === "admin" ? u.isAdmin : role === "manager" ? managedOf(u).length > 0 : u.active && !u.isAdmin && managedOf(u).length === 0;
 
 interface TreeNode {
   value: string;
@@ -351,7 +357,7 @@ onMounted(() => void load());
                   <StatusTag type="warning">部门负责人</StatusTag>
                   <span class="status-note">{{ managedOf(row).join("、") }}</span>
                 </span>
-                <span v-if="!row.isAdmin && !managedOf(row).length" class="muted">员工</span>
+                <span v-if="!row.isAdmin && !managedOf(row).length" class="muted">{{ row.active ? "员工" : "—" }}</span>
               </div>
             </template>
           </el-table-column>
