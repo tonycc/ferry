@@ -1076,7 +1076,7 @@ describe("网络隔离", () => {
     }
     expect(removed).toBe(2); // stale-running 与 stale-logs 成功删除
     expect(runningChecks).toBe(2);
-    expect(called("schedule.list")[0]?.input).toEqual({ id: "", scheduleType: "dokploy-server" });
+    expect(called("schedule.list")[0]?.input).toEqual({ id: "dokploy-server", scheduleType: "dokploy-server" });
     expect(called("schedule.delete").map((c) => c.input.scheduleId)).toEqual(["stale-running", "delete-500", "stale-logs"]);
 
     releaseCreate();

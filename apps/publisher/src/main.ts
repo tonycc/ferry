@@ -39,17 +39,22 @@ import { CertificateManager } from "./setup/certificate-manager";
 import { SelfCheck } from "./setup/selfcheck";
 import { servedCertificate } from "./setup/served";
 import { SetupWizard } from "./setup/wizard";
+import { describeDatabase, formatStartupSummary, prettyLogStream, StartupNotices, useColor } from "./terminal";
 
 const config = loadConfig();
 
+// 在终端里运行时日志用可读格式,并在启动完成后打印摘要;在容器里(输出不是终端)保持 JSON 日志
+const pretty = Boolean(process.stdout.isTTY);
+const notices = new StartupNotices(pretty);
+
 if (config.DEV_AUTH === "true") {
-  console.warn("DEV_AUTH=true:没带凭据的请求可以用 x-ferry-user 请求头冒充任何人,只能用于本地开发");
+  notices.warn("DEV_AUTH=true:可以用 x-ferry-user 请求头冒充任何人", "DEV_AUTH=true:没带凭据的请求可以用 x-ferry-user 请求头冒充任何人,只能用于本地开发");
 }
 
 // 代码包保存在本地目录;FERRY_PLATFORM=dokploy 时部署平台和健康检查是真实的
 // 登录网关的密钥:签网关 cookie、算健康检查口令
 if (!config.GATEWAY_SECRET) {
-  console.warn("未设置 GATEWAY_SECRET:本次随机生成,服务重启后访问应用要重新跳转登录一次");
+  notices.warn("未设置 GATEWAY_SECRET:重启后访问应用要重新跳转登录", "未设置 GATEWAY_SECRET:本次随机生成,服务重启后访问应用要重新跳转登录一次");
 }
 const gatewaySecret = config.GATEWAY_SECRET ?? randomBytes(32).toString("hex");
 
@@ -67,7 +72,7 @@ if (config.DATABASE_URL) {
   auditStore = new PostgresAuditStore(database.db);
   setupStore = new PostgresSetupStore(database.db);
 } else {
-  console.warn("未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
+  notices.warn("未设置 DATABASE_URL:内存存储,重启后数据丢失", "未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
   store = new MemoryStore();
 }
 
@@ -79,12 +84,12 @@ let completed = instance.initialized;
 if (instance.initialized) {
   await removeSetupCodeFile(config.SETUP_CODE_FILE);
 } else {
-  await ensureSetupCode(setupStore, config.SETUP_CODE_FILE, (m) => console.warn(m));
-  console.warn(
-    instance.switched
-      ? "已切到正式地址、设置向导还没完成:Ferry 照常运行,向导(/setup)也开放"
-      : "未完成初始化:只开放设置向导(/setup)和 /healthz,登录、控制台、MCP、上传、登录网关都暂停",
-  );
+  await ensureSetupCode(setupStore, config.SETUP_CODE_FILE, (m) => notices.info(m));
+  if (instance.switched) {
+    notices.warn("设置向导还没完成", "已切到正式地址、设置向导还没完成:Ferry 照常运行,向导(/setup)也开放");
+  } else {
+    notices.warn("未完成初始化:登录、控制台、MCP、上传、登录网关都暂停", "未完成初始化:只开放设置向导(/setup)和 /healthz,登录、控制台、MCP、上传、登录网关都暂停");
+  }
 }
 
 // 组织架构:权限判定读内存里的这一份,由 Organization 从数据库读出(人员和部门由管理员在控制台维护)
@@ -95,20 +100,21 @@ const adapters: Adapters = {
   directory,
   notifier: config.NOTIFY_VIA === "log" ? new LogNotifier() : new UnconfiguredNotifier(),
 };
+let scannerStatus = "关闭(SECRET_SCAN=off)";
 if (config.SECRET_SCAN === "gitleaks") {
   // 找不到 gitleaks 时直接退出,而不是带着不扫描的发布流程跑起来
   const scanner = new GitleaksScanner({ binary: config.GITLEAKS_PATH });
   const version = await scanner.version().catch((err: Error) => {
     throw new Error(`${err.message}。请安装 gitleaks(macOS:brew install gitleaks)或设置 GITLEAKS_PATH;临时试用可以设 SECRET_SCAN=off`);
   });
-  console.log(`密钥扫描:gitleaks ${version}`);
+  scannerStatus = `gitleaks ${version}`;
   adapters.scanner = scanner;
 } else {
-  console.warn("SECRET_SCAN=off:发布前不扫描密钥,只能用于临时试用");
+  notices.warn("SECRET_SCAN=off:发布前不扫描密钥", "SECRET_SCAN=off:发布前不扫描密钥,只能用于临时试用");
 }
 // 一期没有对外发通知的渠道:给负责人的通知和给管理员的告警都只写进服务日志
 if (config.NOTIFY_VIA !== "log") {
-  console.warn("未设置 NOTIFY_VIA:给负责人的通知和给管理员的告警都不会记录内容;设 NOTIFY_VIA=log 写进服务日志");
+  notices.warn("未设置 NOTIFY_VIA:通知和告警不会记录", "未设置 NOTIFY_VIA:给负责人的通知和给管理员的告警都不会记录内容;设 NOTIFY_VIA=log 写进服务日志");
 }
 if (config.FERRY_PLATFORM === "dokploy") {
   if (!config.DOKPLOY_URL || !config.DOKPLOY_API_KEY) {
@@ -138,7 +144,7 @@ let secretBox: SecretBox | undefined;
 if (config.SECRETS_KEY) {
   secretBox = new SecretBox(config.SECRETS_KEY);
 } else if (config.DATABASE_URL) {
-  console.warn("未设置 SECRETS_KEY:控制台上不能保存应用密钥,已有密钥的应用发布会失败。生成:openssl rand -hex 32");
+  notices.warn("未设置 SECRETS_KEY:不能保存应用密钥", "未设置 SECRETS_KEY:控制台上不能保存应用密钥,已有密钥的应用发布会失败。生成:openssl rand -hex 32");
 } else {
   secretBox = SecretBox.random();
 }
@@ -154,7 +160,10 @@ const alerts = new Alerts(adapters.notifier, () => [...new Set([...adminIds, ...
 const ferryUrl = instance.publicUrl ?? `http://127.0.0.1:${config.PORT}`;
 // agent 上传代码包用的地址:agent 和浏览器访问 Ferry 的地址不同(如 agent 在容器里)时单独设置
 const agentUrl = config.AGENT_URL ?? ferryUrl;
-if (instance.initialized && !instance.publicUrl && !config.AGENT_URL) {
+// 没设 PUBLIC_URL 和 AGENT_URL 时只有本机直接运行的 agent 能访问上传地址:本机开发的正常情况,终端里在启动摘要的上传地址后面提示;
+// 不在终端里(没有摘要)时单独输出一条。agent 在 Docker 容器里时设 AGENT_URL;不要改 PUBLIC_URL,浏览器登录要用它
+const localOnlyUpload = !instance.publicUrl && !config.AGENT_URL;
+if (instance.initialized && localOnlyUpload && !pretty) {
   console.warn(
     `未设置 PUBLIC_URL:上传地址和控制台地址用 ${ferryUrl},只有本机直接运行的 agent 能访问上传地址。` +
       "agent 在 Docker 容器里时,设 AGENT_URL 为它访问 Ferry 用的地址(如 http://host.docker.internal:8081);不要改 PUBLIC_URL,浏览器登录要用它",
@@ -209,12 +218,14 @@ setInterval(() => {
 // 内存存储(本地临时试用)时命令行连不上,组织架构是空的就建一个管理员,初始密码打印在这里
 if (instance.initialized && !config.DATABASE_URL && directory.adminIds().length === 0) {
   const { userId } = await organization.bootstrapAdmin({ name: "管理员", mobile: "13800000000" });
-  console.warn(
-    `管理员(手机号 13800000000)的初始密码:${await auth.resetPassword(undefined, userId)}` +
-      "(内存存储,只用于本地试用;第一次登录后要改)",
+  const password = await auth.resetPassword(undefined, userId);
+  // 密码只在这里输出一次,摘要里不重复
+  notices.warn(
+    "临时管理员:手机号 13800000000,初始密码见上方",
+    `管理员(手机号 13800000000)的初始密码:${password}(内存存储,只用于本地试用;第一次登录后要改)`,
   );
 } else if (instance.initialized && adminIds.size === 0 && directory.adminIds().length === 0) {
-  console.warn("还没有平台管理员:用 pnpm set-password <手机号> --name <姓名> 建第一个");
+  notices.warn("还没有平台管理员:pnpm set-password <手机号> --name <姓名>", "还没有平台管理员:用 pnpm set-password <手机号> --name <姓名> 建第一个");
 }
 const gateway = new Gateway(service, directory, {
   secret: gatewaySecret,
@@ -255,6 +266,7 @@ const certificates = instance.publicUrl
 
 const setupService = new SetupService(setupStore);
 const server = buildServer(service, identity, {
+  logStream: pretty ? prettyLogStream() : undefined,
   certificates,
   maxArchiveBytes: config.MAX_ARCHIVE_MB * 1024 * 1024,
   gateway,
@@ -313,13 +325,21 @@ await server.listen({ port: config.PORT, host: config.HOST });
 // 写入登录网关的 Traefik 配置,并让已有应用的域名都挂上网关。失败只记日志并定时重试,不让 Ferry 退出
 // 还没切到正式地址时不碰 Traefik 和已有应用:那时还没有正式域名,登录网关也不工作。
 // 切换之后、向导完成之前就要做:第 6 步的自检要走登录网关
+let gatewayReady: boolean | undefined;
+// 首次配置时的问题(比如有应用的域名没挂上网关),写进启动摘要
+let gatewayIssue: string | undefined;
 if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "dokploy") {
-  await setupGateway(
+  gatewayReady = await setupGateway(
     adapters.platform,
     service,
     authAddress,
     { info: (m) => server.log.info(m), error: (m) => server.log.error(m) },
-    { onStatus: (error) => alerts.jobStatus("登录网关配置", error) },
+    {
+      onStatus: (error) => {
+        if (gatewayReady === undefined) gatewayIssue = error;
+        return alerts.jobStatus("登录网关配置", error);
+      },
+    },
   );
   // 网关容器被重建(升级 Dokploy、改 Traefik 设置)后,它接入的应用网络会丢,应用全成 502。
   // 每分钟查一次(只是一次接口调用;缺了才去服务器上接),出事后最多一分钟恢复
@@ -378,6 +398,32 @@ setInterval(() => void runMaintenanceGc(30 * 60_000), 3600_000).unref();
 // 继续执行上次没跑完的发布(进程重启前正在进行的)
 const resumed = instance.initialized || instance.switched ? await service.resumeUnfinished() : [];
 if (resumed.length > 0) server.log.info({ releases: resumed }, `继续执行 ${resumed.length} 个未完成的发布`);
+
+// 启动摘要:放在最后,是终端里最后看到的一段。只在终端里打印,容器日志里已经有上面各条
+if (pretty) {
+  console.log(
+    formatStartupSummary(
+      {
+        state: instance.initialized ? "initialized" : instance.switched ? "switched" : "setup",
+        listen: `${config.HOST}:${config.PORT}`,
+        ferryUrl,
+        agentUrl,
+        localOnlyUpload,
+        setupCodeFile: instance.initialized ? undefined : config.SETUP_CODE_FILE,
+        appsUrl: `${instance.appsUrlScheme}://<应用名>.${instance.appsDomain}`,
+        storage: config.DATABASE_URL ? describeDatabase(config.DATABASE_URL) : "内存(重启后丢失)",
+        platform: config.FERRY_PLATFORM === "dokploy" ? `Dokploy ${config.DOKPLOY_URL}` : "假平台(FERRY_PLATFORM=fake,不会真的部署)",
+        gateway: gatewayReady === undefined ? undefined : gatewayReady ? "ready" : "retrying",
+        gatewayIssue: gatewayReady ? gatewayIssue : undefined,
+        scanner: scannerStatus,
+        notifier: config.NOTIFY_VIA === "log" ? "写进服务日志" : "不记录(未设置 NOTIFY_VIA)",
+        resumed: resumed.length,
+        warnings: notices.warnings.map((w) => w.summary),
+      },
+      useColor(),
+    ),
+  );
+}
 
 /** 0 表示不限制;只限制其中一项时另一项不限 */
 function limits(cpus: number, memoryMb: number): ResourceLimits | null {
