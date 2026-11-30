@@ -1083,8 +1083,10 @@ export class DokployPlatform implements DeployPlatform {
   async cleanupServerSchedules(options: { minAgeMs?: number } = {}): Promise<number> {
     const minAgeMs = options.minAgeMs ?? 0;
     const nowMs = this.now().getTime();
+    // dokploy-server 类型不按 id 过滤(返回当前组织全部),但 id 必填且不能为空:
+    // 空串在查询串里会被当成未传,返回 400
     const schedules = await this.client.query<DokploySchedule[]>("schedule.list", {
-      id: "",
+      id: "dokploy-server",
       scheduleType: "dokploy-server",
     });
     let removed = 0;
