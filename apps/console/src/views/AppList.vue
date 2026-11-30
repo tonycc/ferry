@@ -47,11 +47,6 @@ const STATUS_FILTERS: { key: StatKey; label: string }[] = [
   { key: "offline", label: "已下线" },
   { key: "disabled", label: "已停用" },
 ];
-/** el-radio-group 的值不能是 undefined,用 "all" 表示全部 */
-const statFilter = computed({
-  get: () => stat.value ?? "all",
-  set: (value: StatKey | "all") => (stat.value = value === "all" ? undefined : value),
-});
 
 const scoped = computed(() =>
   apps.value.filter((a) => scope.value === "all" || (scope.value === "mine" ? a.isOwner : !a.isOwner)),
@@ -66,7 +61,7 @@ const sorted = computed(() => {
 });
 
 const filtering = computed(() => !!stat.value || !!keyword.value.trim() || scope.value !== "all");
-const { currentPage, pageSize, total, pagedItems } = useLocalPagination(sorted, [stat, keyword, scope], 12);
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(sorted, [stat, keyword, scope], 30);
 
 const reachable = (app: MyAppView) => app.live && !app.disabled && !app.unpublished;
 
@@ -99,7 +94,6 @@ onMounted(() => void load());
 
 <template>
   <section class="ops-page">
-
     <!-- 新手零应用极速上手引导 -->
     <div v-if="!loading && apps.length === 0" class="content-panel onboarding">
       <div class="onboarding-hero">
@@ -153,17 +147,23 @@ onMounted(() => void load());
       <!-- 筛选和操作栏:左边筛选(状态、负责人、搜索),右边操作 -->
       <div class="panel-toolbar">
         <div class="filter-bar">
-          <el-radio-group v-model="statFilter" aria-label="按状态筛选">
-            <el-radio-button value="all">全部 <span class="filter-count">{{ scoped.length }}</span></el-radio-button>
-            <el-radio-button
+          <!-- 用真正的按钮(aria-pressed),键盘和读屏软件都能用 -->
+          <div class="status-filter" role="group" aria-label="按状态筛选">
+            <button type="button" :class="{ active: !stat }" :aria-pressed="!stat" @click="stat = undefined">
+              全部<span class="filter-count">{{ scoped.length }}</span>
+            </button>
+            <button
               v-for="f in STATUS_FILTERS"
               :key="f.key"
-              :value="f.key"
+              type="button"
+              :class="{ active: stat === f.key }"
+              :aria-pressed="stat === f.key"
               :disabled="counts[f.key] === 0 && stat !== f.key"
+              @click="stat = f.key"
             >
-              <span class="status-dot" :class="f.key" />{{ f.label }} <span class="filter-count">{{ counts[f.key] }}</span>
-            </el-radio-button>
-          </el-radio-group>
+              <span class="status-dot" :class="f.key" aria-hidden="true" />{{ f.label }}<span class="filter-count">{{ counts[f.key] }}</span>
+            </button>
+          </div>
           <el-select
             v-if="hasTeam"
             v-model="scope"
@@ -334,7 +334,7 @@ onMounted(() => void load());
         v-model:current-page="currentPage"
         v-model:page-size="pageSize"
         :total="total"
-        :page-sizes="[12, 24, 48]"
+        :page-sizes="[30, 60, 90]"
         unit="个应用"
         :summary="filtering ? `筛选出 ${total} 个，共 ${apps.length} 个应用` : hasTeam ? `共 ${apps.length} 个应用（含下级的 ${apps.length - apps.filter((a) => a.isOwner).length} 个）` : undefined"
       />
@@ -345,8 +345,40 @@ onMounted(() => void load());
 <style scoped>
 :deep(.clickable) { cursor: pointer; }
 
-.filter-count { margin-left: 2px; color: var(--color-text-muted); font-variant-numeric: tabular-nums; }
-:deep(.el-radio-button.is-active) .filter-count { color: inherit; opacity: 0.85; }
+/* 状态筛选:和视图切换同一种分段样式 */
+.status-filter {
+  display: inline-flex;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-page);
+}
+.status-filter button {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font: inherit;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+.status-filter button:hover:not(:disabled) { color: var(--color-text-heading); }
+.status-filter button.active {
+  background: #fff;
+  color: var(--color-brand);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+}
+.status-filter button:disabled { opacity: 0.45; cursor: not-allowed; }
+.status-filter button:focus-visible,
+.view-switch button:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 1px; }
+.filter-count { margin-left: 4px; color: var(--color-text-muted); font-weight: 400; font-variant-numeric: tabular-nums; }
 .status-dot {
   display: inline-block;
   width: 6px;
