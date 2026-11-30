@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { OfficeBuilding, Refresh } from "@element-plus/icons-vue";
+import { OfficeBuilding, Refresh, Search, User } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { computed, onMounted, reactive, ref } from "vue";
+import { computed, onMounted, reactive, ref, watch } from "vue";
 import { api, ApiError, type AdminDepartment, type AdminOrg, type AdminUser } from "../api";
+import StatusTag from "../components/StatusTag.vue";
+import TableFooter from "../components/TableFooter.vue";
+import { useLocalPagination } from "../composables/useLocalPagination";
 
 const departments = ref<AdminDepartment[]>([]);
 const users = ref<AdminUser[]>([]);
@@ -74,6 +77,10 @@ async function load(manual = false) {
     const org = await api.get<AdminOrg>("/api/admin/org");
     departments.value = org.departments;
     users.value = org.users;
+    // 选中的部门被删了(或第一次打开)时选最上级部门
+    if (!org.departments.some((d) => d.id === selectedId.value)) {
+      selectedId.value = org.departments.find((d) => d.parentId === null)?.id;
+    }
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     else ElMessage.error((err as Error).message);
@@ -136,6 +143,71 @@ async function save() {
   }
 }
 
+// ---- 右侧:选中部门的成员 ----
+
+const selectedId = ref<string>();
+const includeSub = ref(false);
+const showInactive = ref(false);
+const memberKeyword = ref("");
+
+const selected = computed(() => departments.value.find((d) => d.id === selectedId.value));
+const selectedNode = computed(() => {
+  const find = (xs: TreeNode[]): TreeNode | undefined => {
+    for (const n of xs) {
+      if (n.id === selectedId.value) return n;
+      const hit = find(n.children);
+      if (hit) return hit;
+    }
+    return undefined;
+  };
+  return find(tree.value);
+});
+
+/** 勾了“含下级部门”且选中的部门确实有下级(没有下级时复选框不显示,不能让它还起作用) */
+const withSub = computed(() => includeSub.value && (selectedNode.value?.children.length ?? 0) > 0);
+
+/** 选中部门(含下级时加上全部下级部门)的 ID */
+const scopeIds = computed(() => {
+  const ids = new Set<string>();
+  if (!selectedId.value) return ids;
+  const queue = [selectedId.value];
+  while (queue.length > 0) {
+    const id = queue.shift()!;
+    if (ids.has(id)) continue;
+    ids.add(id);
+    if (withSub.value) queue.push(...childrenOf(id).map((d) => d.id));
+  }
+  return ids;
+});
+
+const members = computed(() => {
+  const q = memberKeyword.value.trim().toLowerCase();
+  const managers = new Set(selected.value?.managerIds ?? []);
+  return users.value
+    .filter((u) => u.departmentIds.some((id) => scopeIds.value.has(id)))
+    .filter((u) => showInactive.value || u.active)
+    .filter((u) => !q || [u.name, u.mobile ?? "", u.jobNumber ?? ""].some((v) => v.toLowerCase().includes(q)))
+    .sort(
+      (a, b) =>
+        Number(b.active) - Number(a.active) ||
+        Number(managers.has(b.id)) - Number(managers.has(a.id)) ||
+        a.name.localeCompare(b.name, "zh-CN"),
+    );
+});
+const inactiveCount = computed(
+  () => users.value.filter((u) => !u.active && u.departmentIds.some((id) => scopeIds.value.has(id))).length,
+);
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(
+  members,
+  [selectedId, withSub, showInactive, memberKeyword],
+  20,
+);
+const isManager = (userId: string) => !!selected.value?.managerIds?.includes(userId);
+
+watch(selectedId, () => {
+  memberKeyword.value = "";
+});
+
 /** 部门负责人:本部门及全部下级部门员工的上级 */
 const managerDialog = reactive({ open: false, saving: false, id: "", name: "", isRoot: false, managerIds: [] as string[] });
 
@@ -182,8 +254,8 @@ onMounted(() => void load());
 <template>
   <section class="ops-page">
     <el-result v-if="forbidden" icon="warning" title="只有平台管理员可以使用这个页面" />
-    <template v-else>
-      <div v-loading="loading" class="content-panel">
+    <div v-else class="dept-layout">
+      <div v-loading="loading" class="content-panel tree-panel">
         <div class="panel-toolbar">
           <div class="filter-bar">
             <div class="panel-title">组织架构树</div>
@@ -196,7 +268,17 @@ onMounted(() => void load());
           部门负责人是本部门及全部下级部门员工的上级：能查看他们的全部应用、调整谁能看，也能打开这些应用。
         </p>
         <el-empty v-if="!loading && tree.length === 0" description="还没有部门：用命令行建第一个管理员时会建好最上级部门" />
-        <el-tree v-else :data="tree" node-key="id" default-expand-all :expand-on-click-node="false" class="dept-tree">
+        <el-tree
+          v-else
+          :data="tree"
+          node-key="id"
+          default-expand-all
+          highlight-current
+          :current-node-key="selectedId"
+          :expand-on-click-node="false"
+          class="dept-tree"
+          @node-click="(data: TreeNode) => (selectedId = data.id)"
+        >
           <template #default="{ data }">
             <div class="node">
               <span class="dept-icon" :class="{ root: data.isRoot }"><el-icon><OfficeBuilding /></el-icon></span>
@@ -205,12 +287,16 @@ onMounted(() => void load());
               <span class="count" :title="data.children.length ? `直属 ${data.memberCount} 人，含下级共 ${data.subtreeCount} 人次` : `直属 ${data.memberCount} 人`">
                 {{ data.memberCount }} 人<template v-if="data.children.length && data.subtreeCount !== data.memberCount"> · 含下级 {{ data.subtreeCount }}</template>
               </span>
-              <span v-if="data.managerIds.length" class="managers" :title="`负责人：${data.managerIds.map(userName).join('、')}`">
-                负责人：{{ data.managerIds.map(userName).join("、") }}
+              <span
+                v-if="data.managerIds.length"
+                class="mgr-badge"
+                :title="`负责人：${data.managerIds.map(userName).join('、')}`"
+                :aria-label="`负责人：${data.managerIds.map(userName).join('、')}`"
+              >
+                <el-icon><User /></el-icon>{{ data.managerIds.length }}
               </span>
               <span class="spacer" />
               <div class="node-actions">
-                <el-button link size="small" :disabled="busy" @click.stop="openManagers(data)">设置负责人</el-button>
                 <el-button link type="primary" size="small" :disabled="busy" @click.stop="openCreate(data.id)">新建下级</el-button>
                 <el-button link size="small" :disabled="busy" @click.stop="openEdit(data.id)">{{ data.isRoot ? "改名" : "编辑" }}</el-button>
                 <el-button
@@ -228,7 +314,72 @@ onMounted(() => void load());
           </template>
         </el-tree>
       </div>
-    </template>
+
+      <!-- 右侧:点左边的部门查看成员 -->
+      <div v-loading="loading" class="content-panel member-panel">
+        <template v-if="selected && selectedNode">
+          <div class="panel-toolbar">
+            <div class="filter-bar">
+              <div class="panel-title">{{ selected.name }}</div>
+              <span class="status-note">
+                {{ withSub ? `含下级共 ${members.length} 人` : `直属 ${members.length} 人` }}
+              </span>
+            </div>
+            <div class="filter-bar">
+              <el-input
+                v-model="memberKeyword"
+                clearable
+                :prefix-icon="Search"
+                placeholder="按姓名、手机号或工号筛选"
+                style="width: 220px"
+              />
+              <el-checkbox v-if="selectedNode.children.length" v-model="includeSub">含下级部门</el-checkbox>
+              <el-checkbox v-model="showInactive" :disabled="inactiveCount === 0">
+                显示已离职{{ inactiveCount ? `（${inactiveCount}）` : "" }}
+              </el-checkbox>
+            </div>
+          </div>
+          <div class="manager-line">
+            <span class="manager-label">负责人</span>
+            <span v-if="selected.managerIds?.length">{{ selected.managerIds.map(userName).join("、") }}</span>
+            <span v-else class="status-note">未设置</span>
+            <el-button link type="primary" size="small" :disabled="busy" @click="openManagers(selectedNode)">设置负责人</el-button>
+          </div>
+          <el-table class="data-table" :data="pagedItems" row-key="id">
+            <el-table-column label="姓名" min-width="170">
+              <template #default="{ row }">
+                <div class="person-cell">
+                  <span class="person-avatar" :class="{ muted: !row.active }">{{ Array.from(row.name as string)[0] ?? "?" }}</span>
+                  <div>
+                    <span class="person-name" :class="{ muted: !row.active }">{{ row.name }}</span>
+                    <StatusTag v-if="isManager(row.id)" type="success" class="tag">负责人</StatusTag>
+                    <StatusTag v-if="row.isAdmin" type="primary" class="tag">管理员</StatusTag>
+                    <StatusTag v-if="!row.active" type="info" class="tag">已离职</StatusTag>
+                  </div>
+                </div>
+              </template>
+            </el-table-column>
+            <el-table-column label="手机号" width="130">
+              <template #default="{ row }"><span class="mono">{{ row.mobile ?? "—" }}</span></template>
+            </el-table-column>
+            <el-table-column label="工号" width="100">
+              <template #default="{ row }"><span class="mono">{{ row.jobNumber ?? "—" }}</span></template>
+            </el-table-column>
+            <el-table-column label="所属部门" min-width="150">
+              <template #default="{ row }">{{ (row.departmentIds as string[]).map(departmentName).join("、") }}</template>
+            </el-table-column>
+            <template #empty>
+              <span v-if="!loading">{{ memberKeyword.trim() ? "没有符合条件的人员" : withSub ? "这个部门和下级部门里还没有人" : "这个部门里还没有直属的人" }}</span>
+            </template>
+          </el-table>
+          <TableFooter v-model:current-page="currentPage" v-model:page-size="pageSize" :total="total" unit="人" />
+        </template>
+        <el-empty
+          v-else-if="!loading"
+          :description="tree.length === 0 ? '还没有部门，也就没有人员可看' : '在左侧点一个部门，查看部门里的人员'"
+        />
+      </div>
+    </div>
 
     <el-dialog
       v-model="dialog.open"
@@ -295,15 +446,48 @@ onMounted(() => void load());
 </template>
 
 <style scoped>
-.manager-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.managers {
-  overflow: hidden;
-  max-width: 320px;
-  color: var(--color-text-secondary);
-  font-size: 12px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+/* 左边部门树,右边选中部门的人员;都铺满可用宽度,窄屏时上下排 */
+.dept-layout {
+  display: grid;
+  grid-template-columns: minmax(380px, 5fr) minmax(0, 7fr);
+  gap: var(--spacing-section);
+  align-items: start;
 }
+@media (max-width: 1100px) { .dept-layout { grid-template-columns: 1fr; } }
+.tree-panel, .member-panel { min-width: 0; }
+.manager-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: -4px 0 12px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--color-bg-page);
+  color: var(--color-text-primary);
+  font-size: 13px;
+}
+.manager-label { color: var(--color-text-muted); font-size: 12px; }
+.person-cell { display: flex; align-items: center; gap: 10px; }
+.person-avatar {
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+  font-size: 12px;
+  font-weight: 700;
+}
+.person-avatar.muted { background: var(--color-bg-subtle); color: var(--color-text-muted); }
+.person-name { font-weight: 600; color: var(--color-text-heading); }
+.person-name.muted { font-weight: 400; color: var(--color-text-muted); }
+.mono { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
+.tag { margin-left: 6px; }
+:deep(.el-tree-node.is-current > .el-tree-node__content) { background: var(--color-brand-soft); }
+.manager-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .node { display: flex; align-items: center; gap: 8px; flex: 1; padding-right: 10px; min-width: 0; }
 .dept-icon {
   display: inline-grid;
@@ -316,7 +500,7 @@ onMounted(() => void load());
   flex-shrink: 0;
 }
 .dept-icon.root { background: var(--color-brand-soft); color: var(--color-brand); }
-.dept-name { color: var(--color-text-heading); font-weight: 500; }
+.dept-name { overflow: hidden; color: var(--color-text-heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .dept-name.root { font-weight: 700; }
 .root-badge {
   padding: 1px 7px;
@@ -327,6 +511,8 @@ onMounted(() => void load());
   font-weight: 600;
 }
 .count {
+  flex-shrink: 0;
+  white-space: nowrap;
   padding: 1px 8px;
   border-radius: var(--radius-tag);
   background: var(--color-bg-subtle);
@@ -334,8 +520,25 @@ onMounted(() => void load());
   font-size: var(--font-size-badge);
   line-height: 1.6;
 }
+/* 有负责人的部门:小图标加人数,悬停显示负责人姓名;没有这个标记的就是还没设负责人 */
+.mgr-badge {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: var(--radius-tag);
+  background: #ECFDF5;
+  color: #047857;
+  font-size: var(--font-size-badge);
+  line-height: 1.6;
+}
 .spacer { flex: 1; }
-.node-actions { display: inline-flex; align-items: center; gap: 4px; }
+.node-actions { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; opacity: 0; transition: opacity 0.12s; }
+/* 节点上的操作在悬停、键盘聚焦或选中时才显示,部门树不至于太挤 */
+:deep(.el-tree-node__content:hover) .node-actions,
+:deep(.el-tree-node__content:focus-within) .node-actions,
+:deep(.el-tree-node.is-current > .el-tree-node__content) .node-actions { opacity: 1; }
 :deep(.el-tree-node__content) { height: 44px; border-radius: 10px; transition: background 0.14s; }
 :deep(.el-tree-node__content:hover) { background: var(--color-brand-hover); }
 </style>
