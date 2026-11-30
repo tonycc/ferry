@@ -213,6 +213,44 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       expect((await service.appDetail(alice, "ledger")).visibility).toBe("department");
     });
 
+    it("上级(部门负责人):列表里有下级的应用,能看详情、改可见范围(通知负责人)、打开应用;其余操作只有负责人能做", async () => {
+      const { adapters, service, publish } = setup();
+      adapters.directory.setDepartment("company", null);
+      adapters.directory.setDepartment("finance", "company");
+      adapters.directory.setDepartment("sales", "company");
+      adapters.directory.setDepartmentManagers("finance", ["boss"]);
+      const boss = { id: "boss", departments: ["company"], isAdmin: false };
+      adapters.directory.setUserDepartments("boss", boss.departments);
+      await publish("v1");
+
+      // agent 的列表只有自己的;控制台的列表加上下级的,用 isOwner 区分
+      expect(await service.listApps(boss)).toEqual([]);
+      const listed = await service.listApps(boss, { includeSubordinates: true });
+      expect(listed.map((a) => [a.name, a.ownerId, a.isOwner])).toEqual([["ledger", "alice", false]]);
+      expect((await service.listApps(alice, { includeSubordinates: true }))[0]?.isOwner).toBe(true);
+      // 同部门的同事、别的部门的人都不是上级
+      expect(await service.listApps(bob, { includeSubordinates: true })).toEqual([]);
+      await expect(service.appDetail(carol, "ledger")).rejects.toThrow("不存在");
+
+      expect(await canSee(service, boss, "ledger.apps.test")).toBe(true);
+      expect(await canSee(service, bob, "ledger.apps.test")).toBe(false);
+      expect((await service.appDetail(boss, "ledger")).isOwner).toBe(false);
+
+      await expect(service.setVisibility(boss, "ledger", "company")).rejects.toThrow("不存在"); // agent 的入口只认本人
+      await service.setVisibility(boss, "ledger", "department", { allowManager: true });
+      expect((await service.appDetail(alice, "ledger")).visibility).toBe("department");
+      expect(adapters.notifier.sent.at(-1)).toMatchObject({ userId: "alice" });
+      expect(adapters.notifier.sent.at(-1)?.message).toContain("本部门");
+      await expect(service.setVisibility(carol, "ledger", "company", { allowManager: true })).rejects.toThrow("不存在");
+
+      await expect(service.rollback(boss, "ledger")).rejects.toThrow("不存在");
+      await expect(service.unpublish(boss, "ledger")).rejects.toThrow("不存在");
+      await expect(service.getLogs(boss, "ledger")).rejects.toThrow("不存在");
+      await expect(service.listSecrets(boss, "ledger")).rejects.toThrow("不存在");
+      const releaseId = (await service.appDetail(alice, "ledger")).releases[0]!.releaseId;
+      await expect(service.status(boss, releaseId)).rejects.toThrow("不存在");
+    });
+
     it("应用详情:发布历史最新的在前,标出线上版本和失败原因;别人看不到", async () => {
       const { adapters, service, publish } = setup();
       const v1 = await publish("v1");

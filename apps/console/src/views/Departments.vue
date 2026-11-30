@@ -2,9 +2,10 @@
 import { OfficeBuilding, Refresh } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
-import { api, ApiError, type AdminDepartment, type AdminOrg } from "../api";
+import { api, ApiError, type AdminDepartment, type AdminOrg, type AdminUser } from "../api";
 
 const departments = ref<AdminDepartment[]>([]);
+const users = ref<AdminUser[]>([]);
 const loading = ref(true);
 const refreshing = ref(false);
 const forbidden = ref(false);
@@ -15,6 +16,7 @@ interface TreeNode {
   label: string;
   memberCount: number;
   subtreeCount: number;
+  managerIds: string[];
   isRoot: boolean;
   children: TreeNode[];
 }
@@ -25,7 +27,15 @@ function buildTree(list: AdminDepartment[], skip?: string): TreeNode[] {
       .filter((d) => d.id !== skip)
       .map((d) => [
         d.id,
-        { id: d.id, label: d.name, memberCount: d.memberCount, subtreeCount: d.memberCount, isRoot: d.parentId === null, children: [] as TreeNode[] },
+        {
+          id: d.id,
+          label: d.name,
+          memberCount: d.memberCount,
+          subtreeCount: d.memberCount,
+          managerIds: d.managerIds ?? [],
+          isRoot: d.parentId === null,
+          children: [] as TreeNode[],
+        },
       ]),
   );
   const roots: TreeNode[] = [];
@@ -52,11 +62,18 @@ function buildTree(list: AdminDepartment[], skip?: string): TreeNode[] {
 const tree = computed(() => buildTree(departments.value));
 const totalMembers = computed(() => departments.value.reduce((sum, d) => sum + d.memberCount, 0));
 const childrenOf = (id: string) => departments.value.filter((d) => d.parentId === id);
+const userName = (id: string) => users.value.find((u) => u.id === id)?.name ?? id;
+const activeUsers = computed(() =>
+  users.value.filter((u) => u.active).sort((a, b) => a.name.localeCompare(b.name, "zh-CN")),
+);
+const departmentName = (id: string) => departments.value.find((d) => d.id === id)?.name ?? id;
 
 async function load(manual = false) {
   if (manual) refreshing.value = true;
   try {
-    departments.value = (await api.get<AdminOrg>("/api/admin/org")).departments;
+    const org = await api.get<AdminOrg>("/api/admin/org");
+    departments.value = org.departments;
+    users.value = org.users;
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     else ElMessage.error((err as Error).message);
@@ -96,7 +113,8 @@ async function save() {
   if (moving.value) {
     try {
       await ElMessageBox.confirm(
-        "调整上级部门后，这个部门（和它的下级部门）里的人负责的“本部门可见”的应用，对谁可见会跟着变：新上级部门的人能看到，原来上级部门的人看不到了。",
+        "调整上级部门后，这个部门（和它的下级部门）里的人负责的“本部门可见”的应用，对谁可见会跟着变：新上级部门的人能看到，原来上级部门的人看不到了。" +
+          "上级也跟着变：新上级部门的负责人能查看并调整这些人的应用，原来上级部门的负责人不能了。",
         "调整上级部门",
         { confirmButtonText: "确定调整", cancelButtonText: "取消", type: "warning" },
       );
@@ -115,6 +133,28 @@ async function save() {
     ElMessage.error((err as Error).message);
   } finally {
     dialog.saving = false;
+  }
+}
+
+/** 部门负责人:本部门及全部下级部门员工的上级 */
+const managerDialog = reactive({ open: false, saving: false, id: "", name: "", isRoot: false, managerIds: [] as string[] });
+
+function openManagers(node: TreeNode) {
+  Object.assign(managerDialog, { open: true, id: node.id, name: node.label, isRoot: node.isRoot, managerIds: [...node.managerIds] });
+}
+
+async function saveManagers() {
+  if (managerDialog.saving) return;
+  managerDialog.saving = true;
+  try {
+    await api.post(`/api/admin/departments/${encodeURIComponent(managerDialog.id)}/managers`, { managerIds: managerDialog.managerIds });
+    managerDialog.open = false;
+    ElMessage.success("已保存，立即生效");
+    await load();
+  } catch (err) {
+    ElMessage.error((err as Error).message);
+  } finally {
+    managerDialog.saving = false;
   }
 }
 
@@ -153,6 +193,7 @@ onMounted(() => void load());
         </div>
         <p class="panel-note">
           只能删除没有下级部门、也没有成员（含已离职成员）的空部门。调整上级部门会立即影响相关应用的访问范围。
+          部门负责人是本部门及全部下级部门员工的上级：能查看他们的全部应用、调整谁能看，也能打开这些应用。
         </p>
         <el-empty v-if="!loading && tree.length === 0" description="还没有部门：用命令行建第一个管理员时会建好最上级部门" />
         <el-tree v-else :data="tree" node-key="id" default-expand-all :expand-on-click-node="false" class="dept-tree">
@@ -164,8 +205,12 @@ onMounted(() => void load());
               <span class="count" :title="data.children.length ? `直属 ${data.memberCount} 人，含下级共 ${data.subtreeCount} 人次` : `直属 ${data.memberCount} 人`">
                 {{ data.memberCount }} 人<template v-if="data.children.length && data.subtreeCount !== data.memberCount"> · 含下级 {{ data.subtreeCount }}</template>
               </span>
+              <span v-if="data.managerIds.length" class="managers" :title="`负责人：${data.managerIds.map(userName).join('、')}`">
+                负责人：{{ data.managerIds.map(userName).join("、") }}
+              </span>
               <span class="spacer" />
               <div class="node-actions">
+                <el-button link size="small" :disabled="busy" @click.stop="openManagers(data)">设置负责人</el-button>
                 <el-button link type="primary" size="small" :disabled="busy" @click.stop="openCreate(data.id)">新建下级</el-button>
                 <el-button link size="small" :disabled="busy" @click.stop="openEdit(data.id)">{{ data.isRoot ? "改名" : "编辑" }}</el-button>
                 <el-button
@@ -215,10 +260,50 @@ onMounted(() => void load());
         <el-button type="primary" :loading="dialog.saving" @click="save">保存</el-button>
       </template>
     </el-dialog>
+    <el-dialog
+      v-model="managerDialog.open"
+      :title="`设置“${managerDialog.name}”的负责人`"
+      width="min(480px, 92vw)"
+      :close-on-click-modal="false"
+    >
+      <el-form label-width="80px" @submit.prevent="saveManagers">
+        <el-form-item label="负责人">
+          <el-select v-model="managerDialog.managerIds" multiple filterable clearable placeholder="选择在职人员，可多选" style="width: 100%">
+            <el-option v-for="u in activeUsers" :key="u.id" :value="u.id" :label="u.name">
+              <div class="manager-option">
+                <span>{{ u.name }}</span>
+                <span class="status-note">{{ u.departmentIds.map(departmentName).join("、") }}</span>
+              </div>
+            </el-option>
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <p class="status-note">
+        {{
+          managerDialog.isRoot
+            ? "最上级部门的负责人是全公司所有人的上级，能查看和调整所有员工的应用。"
+            : "负责人能查看本部门及全部下级部门员工的应用、调整谁能看，也能打开这些应用（不论可见范围）。负责人不必是本部门的成员。"
+        }}
+        人员离职后自动不再担任负责人。
+      </p>
+      <template #footer>
+        <el-button @click="managerDialog.open = false">取消</el-button>
+        <el-button type="primary" :loading="managerDialog.saving" @click="saveManagers">保存</el-button>
+      </template>
+    </el-dialog>
   </section>
 </template>
 
 <style scoped>
+.manager-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.managers {
+  overflow: hidden;
+  max-width: 320px;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .node { display: flex; align-items: center; gap: 8px; flex: 1; padding-right: 10px; min-width: 0; }
 .dept-icon {
   display: inline-grid;

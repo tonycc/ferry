@@ -103,7 +103,9 @@ export function createMcpServer(service: PublisherService, user: User): McpServe
         "发布时 app.yaml 里的 visibility 不再起作用;改完后把 app.yaml 也改成一致,免得以后混淆。",
       inputSchema: {
         name: z.string().describe("应用名"),
-        visibility: visibilitySchema.describe("self 仅自己;department 本部门(同部门和上级部门的同事);company 全公司"),
+        visibility: visibilitySchema.describe(
+          "self 仅自己;department 本部门(同部门和上级部门的同事);company 全公司。不论哪一档,负责人的上级(部门负责人)都能打开",
+        ),
       },
     },
     ({ name, visibility }) => respond(() => service.setVisibility(user, name, visibility)),

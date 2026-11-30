@@ -146,8 +146,10 @@ async function reset(user: AdminUser) {
 }
 
 async function deactivate(user: AdminUser) {
+  const managed = departments.value.filter((d) => d.managerIds?.includes(user.id)).map((d) => d.name);
   const ok = await confirm(
-    `把 ${user.name} 标记为离职：立即不能登录，已经登录的地方都会退出，个人令牌和密码作废${user.isAdmin ? "，管理员身份取消" : ""}。\n\n` +
+    `把 ${user.name} 标记为离职：立即不能登录，已经登录的地方都会退出，个人令牌和密码作废${user.isAdmin ? "，管理员身份取消" : ""}` +
+      `${managed.length ? `，不再担任 ${managed.join("、")} 的负责人（需要的话请在“部门”页另设负责人）` : ""}。\n\n` +
       "他负责的应用照常运行、同事照常访问；不再需要的应用请在“管理全部应用”里停用或删除。以后可以恢复在职。",
     "标记离职",
     "标记离职",

@@ -58,6 +58,14 @@ export interface AppView {
   disabledReason?: string;
 }
 
+/** “我的应用”里的一项:自己负责的,或下级员工负责的(自己是他的部门负责人) */
+export interface MyAppView extends AppView {
+  ownerId: string;
+  ownerName: string;
+  /** false:下级员工的应用,只能查看和调整可见范围 */
+  isOwner: boolean;
+}
+
 export interface ReleaseSummary {
   releaseId: string;
   kind: "publish" | "rollback";
@@ -70,7 +78,7 @@ export interface ReleaseSummary {
   error?: { stage: ReleaseState; type: string; message: string; hint?: string };
 }
 
-export interface AppDetail extends AppView {
+export interface AppDetail extends MyAppView {
   visibilityPinned: boolean;
   createdAt: string;
   port?: number;
@@ -118,6 +126,7 @@ export type AuditAction =
   | "department.create"
   | "department.update"
   | "department.delete"
+  | "department.managers"
   | "setup.selfcheck"
   | "setup.complete"
   | "certificate.install";
@@ -165,6 +174,8 @@ export interface AdminDepartment {
   name: string;
   /** 在职人数(只算直接属于这个部门的人) */
   memberCount: number;
+  /** 部门负责人:本部门及全部下级部门员工的上级 */
+  managerIds?: string[];
 }
 
 export interface AdminOrg {

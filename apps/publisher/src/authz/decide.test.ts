@@ -83,4 +83,60 @@ describe("canAccess", () => {
       expect(await canAccess(app("department"), viewer("carol", "c"), dir)).toBe(false);
     });
   });
+
+  describe("上级(部门负责人)", () => {
+    it("所在部门及各级上级部门的负责人,不论可见范围都能访问", async () => {
+      const dir = org();
+      dir.setDepartmentManagers("finance-ap", ["lead-ap"]);
+      dir.setDepartmentManagers("finance", ["cfo"]);
+      dir.setDepartmentManagers("ops", ["lead-ops"]);
+      for (const manager of ["lead-ap", "cfo", "lead-ops"]) {
+        expect(await canAccess(app("self"), viewer(manager), dir)).toBe(true);
+      }
+    });
+
+    it("根部门的负责人是所有人的上级(和“本部门可见”不同,根部门这里算数)", async () => {
+      const dir = org();
+      dir.setDepartmentManagers("company", ["ceo"]);
+      expect(await canAccess(app("self"), viewer("ceo", "company"), dir)).toBe(true);
+    });
+
+    it("下级部门、平级部门的负责人,以及负责人所在部门的普通同事,都不算上级", async () => {
+      const dir = org();
+      dir.setDepartmentManagers("finance-ap-east", ["lead-east"]);
+      dir.setDepartmentManagers("sales", ["lead-sales"]);
+      expect(await canAccess(app("self"), viewer("lead-east", "finance-ap-east"), dir)).toBe(false);
+      expect(await canAccess(app("self"), viewer("lead-sales", "sales"), dir)).toBe(false);
+      expect(await canAccess(app("self"), viewer("bob", "finance-ap"), dir)).toBe(false);
+    });
+
+    it("离职的负责人不算(组织架构快照里离职的人不进负责人名单)", async () => {
+      const dir = new MemoryDirectory();
+      dir.replace({
+        departments: [
+          { id: "local:root", parentId: null, name: "公司" },
+          { id: "local:fin", parentId: "local:root", name: "财务", managerIds: ["local:boss", "local:gone"] },
+        ],
+        users: [
+          { id: "local:alice", name: "A", active: true, departmentIds: ["local:fin"] },
+          { id: "local:boss", name: "B", active: true, departmentIds: ["local:root"] },
+          { id: "local:gone", name: "G", active: false, departmentIds: ["local:root"] },
+        ],
+      });
+      const target = { ownerId: "local:alice", visibility: "self" as const };
+      expect(await canAccess(target, viewer("local:boss"), dir)).toBe(true);
+      expect(await canAccess(target, viewer("local:gone"), dir)).toBe(false);
+    });
+
+    it("负责人自己的应用不因为自己是部门负责人而改变什么;部门数据有环时不会死循环", async () => {
+      const dir = new MemoryDirectory();
+      dir.setDepartment("a", "b");
+      dir.setDepartment("b", "a");
+      dir.setUserDepartments("alice", ["a"]);
+      expect(await dir.isManagerOf("alice", "alice")).toBe(false);
+      expect(await canAccess(app("self"), viewer("x"), dir)).toBe(false);
+      dir.setDepartmentManagers("b", ["x"]);
+      expect(await canAccess(app("self"), viewer("x"), dir)).toBe(true);
+    });
+  });
 });

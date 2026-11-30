@@ -133,7 +133,8 @@ export function buildServer(
     return service.prepareApp(await identity(req, "api"), name);
   });
 
-  app.get("/api/apps", async (req) => service.listApps(await identity(req, "api")));
+  // 控制台用:自己的应用加上下级员工的应用(isOwner 区分);agent 的 list_my_apps 只列自己的
+  app.get("/api/apps", async (req) => service.listApps(await identity(req, "api"), { includeSubordinates: true }));
 
   app.get<{ Params: { name: string } }>("/api/apps/:name", async (req) =>
     service.appDetail(await identity(req, "api"), req.params.name),
@@ -143,8 +144,11 @@ export function buildServer(
     logs: await service.getLogs(await identity(req, "api"), req.params.name, logsQuery.parse(req.query).lines),
   }));
 
+  // 上级改下级应用的可见范围只能在网页上(登录 cookie);带个人令牌(agent)时和 MCP 一样只认本人的应用
   app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req) =>
-    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility),
+    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility, {
+      allowManager: !req.headers.authorization,
+    }),
   );
 
   app.post<{ Params: { name: string } }>("/api/apps/:name/rollback", async (req, reply) => {

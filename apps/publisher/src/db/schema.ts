@@ -103,6 +103,8 @@ export const orgDepartments = pgTable("org_departments", {
   /** 根部门为空 */
   parentId: text("parent_id"),
   name: text("name").notNull(),
+  /** 部门负责人(人员 ID):是本部门及全部下级部门员工的上级,能查看他们的应用并调整可见范围 */
+  managerIds: jsonb("manager_ids").notNull().default([]),
 });
 
 /** 组织架构:人员。离职的人 active 为 false,保留最后所属的部门 */
