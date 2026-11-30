@@ -148,8 +148,9 @@ export function buildServer(
   // 控制台用:自己的应用加上下级员工的应用(isOwner 区分);agent 的 list_my_apps 只列自己的
   app.get("/api/apps", async (req) => service.listApps(await identity(req, "api"), { includeSubordinates: true }));
 
+  // 平台管理员看别人的应用详情只在网页上(登录 cookie);带个人令牌(agent)时只认本人和下级的应用
   app.get<{ Params: { name: string } }>("/api/apps/:name", async (req) =>
-    service.appDetail(await identity(req, "api"), req.params.name),
+    service.appDetail(await identity(req, "api"), req.params.name, { allowAdmin: !req.headers.authorization }),
   );
 
   app.get<{ Params: { name: string } }>("/api/apps/:name/logs", async (req) => ({

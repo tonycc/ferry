@@ -540,8 +540,9 @@ export class PublisherService {
   }
 
   /** 负责人本人或他的上级(部门负责人)可以查看 */
-  async appDetail(user: User, appName: string): Promise<AppDetailView> {
-    const app = await this.viewableApp(user, appName);
+  /** allowAdmin:平台管理员也能看(只在控制台网页上,个人令牌不行) */
+  async appDetail(user: User, appName: string, options: { allowAdmin?: boolean } = {}): Promise<AppDetailView> {
+    const app = await this.viewableApp(user, appName, options.allowAdmin);
     // 只取最新 50 条摘要(已剥离 error.logs 大字段,从新到旧排列)
     const releases = await this.store.listReleaseSummaries(app.name, 50);
     const latest = releases[0]?.manifest;
@@ -580,7 +581,8 @@ export class PublisherService {
     options: { allowManager?: boolean; audience?: Audience } = {},
   ): Promise<MyAppView> {
     // agent(MCP)只操作本人的应用;控制台上上级也能改
-    const app = options.allowManager ? await this.viewableApp(user, appName) : await this.ownApp(user, appName);
+    // allowManager 只在控制台网页上传(个人令牌不传),这时管理员也能改
+    const app = options.allowManager ? await this.viewableApp(user, appName, true) : await this.ownApp(user, appName);
     let audience: Audience | undefined;
     if (visibility === "custom") {
       if (!options.audience) throw new UserError("invalid_input", "“指定范围”要选部门或人员");
@@ -1347,10 +1349,14 @@ export class PublisherService {
     };
   }
 
-  /** 负责人本人、他的上级或平台管理员能看的应用;别人的应用一律当作不存在 */
-  private async viewableApp(user: User, appName: string): Promise<AppRecord> {
+  /**
+   * 负责人本人、他的上级(allowAdmin 时还有平台管理员)能看的应用;别人的应用一律当作不存在。
+   * 管理员只在控制台网页上放行:个人令牌(agent)拿不到别人应用的详情
+   */
+  private async viewableApp(user: User, appName: string, allowAdmin = false): Promise<AppRecord> {
     const app = await this.store.getApp(appName);
-    if (!app || !(await this.viewerRoleOf(user, app))) throw new UserError("not_found", `应用 ${appName} 不存在`);
+    const role = app && (await this.viewerRoleOf(user, app));
+    if (!app || !role || (role === "admin" && !allowAdmin)) throw new UserError("not_found", `应用 ${appName} 不存在`);
     return app;
   }
 

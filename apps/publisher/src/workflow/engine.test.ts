@@ -255,7 +255,9 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       const { adapters, service, publish } = setup();
       await publish("v1");
 
-      const detail = await service.appDetail(admin, "ledger");
+      // 个人令牌(agent)的入口不放行管理员,控制台网页才放行
+      await expect(service.appDetail(admin, "ledger")).rejects.toThrow("不存在");
+      const detail = await service.appDetail(admin, "ledger", { allowAdmin: true });
       expect(detail).toMatchObject({ name: "ledger", isOwner: false, viewerRole: "admin" });
       expect((await service.appDetail(alice, "ledger")).viewerRole).toBe("owner");
       // “我的应用”里不会多出别人的应用
