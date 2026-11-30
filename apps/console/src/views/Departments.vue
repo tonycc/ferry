@@ -270,8 +270,10 @@ onMounted(() => void load());
         <el-form-item label="负责人">
           <el-select v-model="managerDialog.managerIds" multiple filterable clearable placeholder="选择在职人员，可多选" style="width: 100%">
             <el-option v-for="u in activeUsers" :key="u.id" :value="u.id" :label="u.name">
-              <span>{{ u.name }}</span>
-              <span class="status-note" style="float: right">{{ u.departmentIds.map(departmentName).join("、") }}</span>
+              <div class="manager-option">
+                <span>{{ u.name }}</span>
+                <span class="status-note">{{ u.departmentIds.map(departmentName).join("、") }}</span>
+              </div>
             </el-option>
           </el-select>
         </el-form-item>
@@ -293,6 +295,7 @@ onMounted(() => void load());
 </template>
 
 <style scoped>
+.manager-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .managers {
   overflow: hidden;
   max-width: 320px;
