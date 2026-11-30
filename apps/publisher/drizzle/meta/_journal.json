@@ -113,6 +113,13 @@
       "when": 1795871167078,
       "tag": "0015_gc_expiry_indexes",
       "breakpoints": true
+    },
+    {
+      "idx": 16,
+      "version": "7",
+      "when": 1796014550400,
+      "tag": "0016_department_managers",
+      "breakpoints": true
     }
   ]
 }

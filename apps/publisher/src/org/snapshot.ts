@@ -7,6 +7,11 @@ export interface OrgDepartment {
   /** 上级部门;根部门为 null */
   parentId: string | null;
   name: string;
+  /**
+   * 部门负责人:本部门及全部下级部门员工的上级。上级能在控制台查看下级的全部应用、调整可见范围,
+   * 也能打开这些应用(不论可见范围)。已离职的负责人不算
+   */
+  managerIds?: string[];
 }
 
 export interface OrgUser {
@@ -70,6 +75,14 @@ export function validateSnapshot(next: OrgSnapshot): string[] {
     }
   }
   if (hasCycle(departments)) problems.push("部门的上下级关系有环");
+  const userIds = new Set(next.users.map((u) => u.id));
+  for (const d of next.departments) {
+    const missing = d.managerIds?.find((id) => !userIds.has(id));
+    if (missing) {
+      problems.push(`部门 ${d.id} 的负责人 ${missing} 不存在`);
+      break;
+    }
+  }
 
   const active = next.users.filter((u) => u.active);
   if (active.length === 0) problems.push("没有在职人员");

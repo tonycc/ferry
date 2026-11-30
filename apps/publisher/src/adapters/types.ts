@@ -144,6 +144,11 @@ export interface Directory {
   isActive(userId: string): Promise<boolean>;
   /** 在控制台设为平台管理员的在职人员(不含只在 ADMIN_USERS 里的人) */
   isAdmin(userId: string): Promise<boolean>;
+  /**
+   * managerId 是不是 userId 的上级:是 userId 当前所在的任一部门、或这些部门的任一上级部门(一直到根部门)的负责人,
+   * 且在职。自己不算自己的上级。userId 已离职时按他最后所属的部门判断,上级照样能处理他留下的应用
+   */
+  isManagerOf(managerId: string, userId: string): Promise<boolean>;
   /** 按登录时输入的账号(工号或手机号)找在职的人 */
   findLogin(account: string): Promise<string | undefined>;
   nameOf(userId: string): Promise<string | undefined>;

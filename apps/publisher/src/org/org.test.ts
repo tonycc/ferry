@@ -103,6 +103,31 @@ describe.each(storeCases("ferry_test_org"))("人员和部门管理:$name", (c) =
     expect(byId(loaded!.users)).toEqual(byId(org().users));
   });
 
+  it("部门负责人:马上生效,其他修改不会把它弄丢;离职后不再是负责人;不能设离职的人或不存在的人", async () => {
+    const { directory, organization, store, actions } = await setup();
+    await organization.setDepartmentManagers(ADMIN, "dingtalk:finance", ["dingtalk:carol", "dingtalk:carol"]);
+    expect(await directory.isManagerOf("dingtalk:carol", "dingtalk:alice")).toBe(true);
+    expect(await directory.isManagerOf("dingtalk:carol", "dingtalk:bob")).toBe(true);
+    expect(await directory.isManagerOf("dingtalk:bob", "dingtalk:alice")).toBe(false);
+
+    // 改别的东西(整份读出、写回)之后负责人还在
+    await organization.updateUser(ADMIN, "dingtalk:bob", { name: "Bobby", mobile: "13800000002", departmentIds: ["dingtalk:finance"] });
+    const finance = () => store.load().then((o) => o!.departments.find((d) => d.id === "dingtalk:finance")!);
+    expect((await finance()).managerIds).toEqual(["dingtalk:carol"]);
+
+    await organization.deactivate(ADMIN, "dingtalk:carol");
+    expect((await finance()).managerIds).toBeUndefined();
+    expect(await directory.isManagerOf("dingtalk:carol", "dingtalk:alice")).toBe(false);
+    await expect(organization.setDepartmentManagers(ADMIN, "dingtalk:finance", ["dingtalk:carol"])).rejects.toThrow("已离职");
+    await expect(organization.setDepartmentManagers(ADMIN, "dingtalk:finance", ["dingtalk:nobody"])).rejects.toThrow("不存在");
+
+    await organization.setDepartmentManagers(ADMIN, "dingtalk:root", [ADMIN]);
+    expect(await directory.isManagerOf(ADMIN, "dingtalk:alice")).toBe(true);
+    await organization.setDepartmentManagers(ADMIN, "dingtalk:root", []);
+    expect(await directory.isManagerOf(ADMIN, "dingtalk:alice")).toBe(false);
+    expect((await actions()).filter((a) => a === "department.managers")).toHaveLength(3);
+  });
+
   it("修改出错时什么都不写", async () => {
     const { store, organization } = await setup();
     const before = await store.load();

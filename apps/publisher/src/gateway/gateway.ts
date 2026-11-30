@@ -118,7 +118,7 @@ export class Gateway {
     if (!userId || !(await this.directory.isActive(userId))) return this.toLogin(host, uri);
 
     const viewer = { id: userId, departments: await this.directory.departmentsOf(userId) };
-    if (!(await this.service.canView(app, viewer))) return page(403, "你没有权限访问这个应用。请联系应用负责人调整可见范围");
+    if (!(await this.service.canView(app, viewer))) return page(403, "你没有权限访问这个应用。请联系应用负责人(或他的部门负责人)调整可见范围");
 
     const name = (await this.directory.nameOf(userId)) ?? userId;
     const departmentNames = await Promise.all(

@@ -80,8 +80,20 @@ export interface AppView {
   disabledReason?: string;
 }
 
+/** 控制台“我的应用”里的一项:自己负责的,或下级员工负责的(自己是他的部门负责人) */
+export interface MyAppView extends AppView {
+  ownerId: string;
+  /** 负责人姓名;已不在组织架构里时为 ownerId */
+  ownerName: string;
+  /**
+   * true:自己负责的应用,全部操作都能做。
+   * false:下级员工的应用,只能查看、调整可见范围;发布、回滚、下线、日志、密钥只有负责人本人能操作
+   */
+  isOwner: boolean;
+}
+
 /** 控制台的应用详情 */
-export interface AppDetailView extends AppView {
+export interface AppDetailView extends MyAppView {
   /** 为 true 时可见范围以控制台为准,发布时不再用 app.yaml 里的值 */
   visibilityPinned: boolean;
   createdAt: string;
@@ -450,13 +462,14 @@ export class PublisherService {
     return toView(release);
   }
 
+  /** 负责人本人或他的上级(部门负责人)可以查看 */
   async appDetail(user: User, appName: string): Promise<AppDetailView> {
-    const app = await this.ownApp(user, appName);
+    const app = await this.viewableApp(user, appName);
     // 只取最新 50 条摘要(已剥离 error.logs 大字段,从新到旧排列)
     const releases = await this.store.listReleaseSummaries(app.name, 50);
     const latest = releases[0]?.manifest;
     return {
-      ...toAppView(app, this.appUrl(app.host)),
+      ...(await this.toMyAppView(user, app)),
       visibilityPinned: app.visibilityPinned ?? false,
       createdAt: app.createdAt.toISOString(),
       port: latest?.port,
@@ -476,20 +489,45 @@ export class PublisherService {
     };
   }
 
-  /** 负责人修改可见范围,立即生效(网关每个请求都按它判断);之后发布时不再用 app.yaml 里的值 */
-  async setVisibility(user: User, appName: string, visibility: Visibility): Promise<AppView> {
-    const app = await this.ownApp(user, appName);
+  /**
+   * 负责人(allowManager 时也可以是他的上级,即部门负责人)修改可见范围,立即生效(网关每个请求都按它判断);之后发布时不再用 app.yaml 里的值。
+   * 上级改的时候通知负责人
+   */
+  async setVisibility(
+    user: User,
+    appName: string,
+    visibility: Visibility,
+    options: { allowManager?: boolean } = {},
+  ): Promise<MyAppView> {
+    // agent(MCP)只操作本人的应用;控制台上上级也能改
+    const app = options.allowManager ? await this.viewableApp(user, appName) : await this.ownApp(user, appName);
     const from = app.visibility;
     app.visibility = visibility;
     app.visibilityPinned = true;
     await this.store.setAppVisibility(app.name, visibility, true);
-    if (from !== visibility) await this.audit.record(user.id, "app.visibility", app, { from, to: visibility });
-    return toAppView(app, this.appUrl(app.host));
+    if (from !== visibility) {
+      const byManager = app.ownerId !== user.id;
+      await this.audit.record(user.id, "app.visibility", app, { from, to: visibility, ...(byManager ? { byManager } : {}) });
+      if (byManager) {
+        const name = (await this.adapters.directory.nameOf(user.id)) ?? user.id;
+        await this.adapters.notifier
+          .notify(app.ownerId, `${name}(你的上级)把应用 ${app.name} 的可见范围改为了 ${VISIBILITY_TEXT[visibility]}`)
+          .catch((err) => console.error(`通知应用 ${app.name} 的负责人时出错`, err));
+      }
+    }
+    return this.toMyAppView(user, app);
   }
 
-  async listApps(user: User): Promise<AppView[]> {
-    const apps = await this.store.listAppsByOwner(user.id);
-    return apps.map((app) => toAppView(app, this.appUrl(app.host)));
+  /**
+   * 列出应用。默认只有自己负责的(给 agent 用:agent 只能操作本人的应用);
+   * includeSubordinates 为 true 时(控制台)再加上下级员工负责的应用,用 isOwner 区分
+   */
+  async listApps(user: User, options: { includeSubordinates?: boolean } = {}): Promise<MyAppView[]> {
+    const { directory } = this.adapters;
+    const apps = options.includeSubordinates
+      ? await filterAsync(await this.store.listApps(), async (app) => app.ownerId === user.id || (await directory.isManagerOf(user.id, app.ownerId)))
+      : await this.store.listAppsByOwner(user.id);
+    return Promise.all(apps.map((app) => this.toMyAppView(user, app)));
   }
 
   /**
@@ -952,6 +990,24 @@ export class PublisherService {
     }
   }
 
+  /** 负责人本人或他的上级能看的应用;别人的应用一律当作不存在 */
+  private async viewableApp(user: User, appName: string): Promise<AppRecord> {
+    const app = await this.store.getApp(appName);
+    if (!app || (app.ownerId !== user.id && !(await this.adapters.directory.isManagerOf(user.id, app.ownerId)))) {
+      throw new UserError("not_found", `应用 ${appName} 不存在`);
+    }
+    return app;
+  }
+
+  private async toMyAppView(user: User, app: AppRecord): Promise<MyAppView> {
+    return {
+      ...toAppView(app, this.appUrl(app.host)),
+      ownerId: app.ownerId,
+      ownerName: (await this.adapters.directory.nameOf(app.ownerId)) ?? app.ownerId,
+      isOwner: app.ownerId === user.id,
+    };
+  }
+
   private async ownApp(user: User, appName: string): Promise<AppRecord> {
     const app = await this.store.getApp(appName);
     if (!app || app.ownerId !== user.id) throw new UserError("not_found", `应用 ${appName} 不存在`);
@@ -990,6 +1046,13 @@ function isZip(data: Buffer): boolean {
 
 function requireAdmin(user: User): void {
   if (!user.isAdmin) throw new UserError("forbidden", "只有平台管理员可以执行这个操作");
+}
+
+const VISIBILITY_TEXT: Record<Visibility, string> = { self: "仅自己", department: "本部门", company: "全公司" };
+
+async function filterAsync<T>(items: T[], keep: (item: T) => Promise<boolean>): Promise<T[]> {
+  const flags = await Promise.all(items.map(keep));
+  return items.filter((_, i) => flags[i]);
 }
 
 function toAppView(app: AppRecord, url: string): AppView {

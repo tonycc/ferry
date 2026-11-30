@@ -7,8 +7,8 @@ export const VISIBILITY: Record<Visibility, string> = {
 };
 
 export const VISIBILITY_HINT: Record<Visibility, string> = {
-  self: "只有你自己能打开",
-  department: "同部门和上级部门的同事能打开",
+  self: "只有负责人本人和他的上级能打开",
+  department: "同部门、上级部门的同事和负责人的上级能打开",
   company: "公司所有同事都能打开",
 };
 
@@ -122,6 +122,7 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "department.create": "新建部门",
   "department.update": "修改部门",
   "department.delete": "删除部门",
+  "department.managers": "设置部门负责人",
   "setup.selfcheck": "初始化自检",
   "setup.complete": "完成初始化",
   "certificate.install": "安装证书",
@@ -152,7 +153,8 @@ export function auditDetail(e: AuditEvent): string {
     case "app.visibility":
       return (
         `${VISIBILITY[d.from as Visibility] ?? d.from} → ${VISIBILITY[d.to as Visibility] ?? d.to}` +
-        (d.source === "app.yaml" ? "(发布时按 app.yaml 设置)" : "")
+        (d.source === "app.yaml" ? "(发布时按 app.yaml 设置)" : "") +
+        (d.byManager ? "(上级修改)" : "")
       );
     case "secret.set":
     case "secret.delete":
@@ -173,7 +175,16 @@ export function auditDetail(e: AuditEvent): string {
       return `${String(d.name ?? d.userId ?? "")}${fields.length ? `:改了${fields.join("、")}` : ""}`;
     }
     case "user.deactivate":
-      return `${String(d.name ?? d.userId ?? "")}${d.wasAdmin ? ",同时取消管理员身份" : ""}`;
+      return (
+        `${String(d.name ?? d.userId ?? "")}${d.wasAdmin ? ",同时取消管理员身份" : ""}` +
+        (Array.isArray(d.managedDepartments) && d.managedDepartments.length
+          ? `,不再是 ${d.managedDepartments.map(String).join("、")} 的负责人`
+          : "")
+      );
+    case "department.managers": {
+      const names = Array.isArray(d.managers) ? d.managers.map(String) : [];
+      return `${String(d.name ?? d.departmentId ?? "")}:${names.length ? `负责人改为 ${names.join("、")}` : "清空了负责人"}`;
+    }
     case "user.reactivate":
       return String(d.name ?? d.userId ?? "");
     case "user.admin":

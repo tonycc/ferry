@@ -133,7 +133,8 @@ export function buildServer(
     return service.prepareApp(await identity(req, "api"), name);
   });
 
-  app.get("/api/apps", async (req) => service.listApps(await identity(req, "api")));
+  // 控制台用:自己的应用加上下级员工的应用(isOwner 区分);agent 的 list_my_apps 只列自己的
+  app.get("/api/apps", async (req) => service.listApps(await identity(req, "api"), { includeSubordinates: true }));
 
   app.get<{ Params: { name: string } }>("/api/apps/:name", async (req) =>
     service.appDetail(await identity(req, "api"), req.params.name),
@@ -144,7 +145,7 @@ export function buildServer(
   }));
 
   app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req) =>
-    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility),
+    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility, { allowManager: true }),
   );
 
   app.post<{ Params: { name: string } }>("/api/apps/:name/rollback", async (req, reply) => {

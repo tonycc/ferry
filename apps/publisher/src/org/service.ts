@@ -47,6 +47,7 @@ export interface OrganizationOptions {
 
 const MAX_NAME = 40;
 const MAX_JOB_NUMBER = 32;
+const MAX_MANAGERS = 10;
 
 export class Organization {
   private readonly newId: (kind: "user" | "department") => string;
@@ -128,6 +129,32 @@ export class Organization {
     });
   }
 
+  /**
+   * 设置部门负责人(可以多个,也可以清空)。负责人是本部门及全部下级部门员工的上级:
+   * 能在控制台查看他们的应用、调整可见范围,也能打开这些应用。负责人不必是本部门的成员
+   */
+  async setDepartmentManagers(actorId: string, id: string, managerIds: string[]): Promise<void> {
+    await this.change(actorId, (org) => {
+      const department = findDepartment(org, id);
+      const next = [...new Set(managerIds)];
+      if (next.length > MAX_MANAGERS) throw new UserError("invalid_input", `一个部门最多 ${MAX_MANAGERS} 个负责人`);
+      const nameOf = (userId: string) => org.users.find((u) => u.id === userId)?.name ?? userId;
+      for (const userId of next) {
+        const user = org.users.find((u) => u.id === userId);
+        if (!user) throw new UserError("invalid_input", "选的人员不存在,可能刚被改动了,请刷新页面");
+        if (!user.active) throw new UserError("invalid_input", `${user.name} 已离职,不能设为部门负责人`);
+      }
+      const before = department.managerIds ?? [];
+      if (before.join() === next.join()) return undefined;
+      if (next.length > 0) department.managerIds = next;
+      else delete department.managerIds;
+      return {
+        action: "department.managers",
+        detail: { departmentId: id, name: department.name, managers: next.map(nameOf), fromManagers: before.map(nameOf) },
+      };
+    });
+  }
+
   /** 只能删除没有下级部门、也没有人(包括已离职的人)的部门 */
   async deleteDepartment(actorId: string, id: string): Promise<void> {
     await this.change(actorId, (org) => {
@@ -190,7 +217,18 @@ export class Organization {
       user.active = false;
       const wasAdmin = !!user.isAdmin;
       delete user.isAdmin;
-      return { action: "user.deactivate", detail: { userId: id, name: user.name, ...(wasAdmin ? { wasAdmin } : {}) } };
+      // 离职的人不再是任何部门的负责人(权限判定也不认离职的负责人,这里是让部门页上显示一致)
+      const managed: string[] = [];
+      for (const d of org.departments) {
+        if (!d.managerIds?.includes(id)) continue;
+        managed.push(d.name);
+        d.managerIds = d.managerIds.filter((m) => m !== id);
+        if (d.managerIds.length === 0) delete d.managerIds;
+      }
+      return {
+        action: "user.deactivate",
+        detail: { userId: id, name: user.name, ...(wasAdmin ? { wasAdmin } : {}), ...(managed.length ? { managedDepartments: managed } : {}) },
+      };
     });
     await this.options.revokeAccess?.(id);
   }

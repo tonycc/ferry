@@ -16,6 +16,8 @@ export class MemoryDirectory implements Directory {
   private logins = new Map<string, string>();
   /** 在控制台设为管理员的在职人员 */
   private admins = new Set<string>();
+  /** 部门 ID → 在职的负责人 */
+  private managers = new Map<string, Set<string>>();
   private users: DirectoryUser[] = [];
 
   /**
@@ -31,6 +33,12 @@ export class MemoryDirectory implements Directory {
     const logins = new Map<string, string>();
     for (const u of snapshot.users) if (u.active) for (const key of loginKeys(u)) logins.set(key, u.id);
     this.admins = new Set(snapshot.users.filter((u) => u.active && u.isAdmin).map((u) => u.id));
+    const managers = new Map<string, Set<string>>();
+    for (const d of snapshot.departments) {
+      const active = (d.managerIds ?? []).filter((id) => members.has(id) && !inactive.has(id));
+      if (active.length > 0) managers.set(d.id, new Set(active));
+    }
+    this.managers = managers;
     this.parents = parents;
     this.members = members;
     this.inactive = inactive;
@@ -57,6 +65,25 @@ export class MemoryDirectory implements Directory {
 
   setUserDepartments(userId: string, departmentIds: readonly string[]): void {
     this.members.set(userId, [...departmentIds]);
+  }
+
+  setDepartmentManagers(departmentId: string, managerIds: readonly string[]): void {
+    this.managers.set(departmentId, new Set(managerIds));
+  }
+
+  async isManagerOf(managerId: string, userId: string): Promise<boolean> {
+    if (managerId === userId || this.inactive.has(managerId)) return false;
+    for (const start of this.members.get(userId) ?? []) {
+      // 和 ancestorsOf 不同,这里要一直走到根部门:根部门的负责人是全公司所有人的上级
+      const seen = new Set<string>();
+      let current: string | null | undefined = start;
+      while (typeof current === "string" && !seen.has(current)) {
+        if (this.managers.get(current)?.has(managerId)) return true;
+        seen.add(current);
+        current = this.parents.get(current);
+      }
+    }
+    return false;
   }
 
   async isActive(userId: string): Promise<boolean> {

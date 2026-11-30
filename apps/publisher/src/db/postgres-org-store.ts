@@ -24,7 +24,9 @@ export class PostgresOrgStore implements OrgStore {
       await tx.delete(schema.orgUsers);
       await tx.delete(schema.orgDepartments);
       for (let i = 0; i < next.departments.length; i += 500) {
-        await tx.insert(schema.orgDepartments).values(next.departments.slice(i, i + 500));
+        await tx
+          .insert(schema.orgDepartments)
+          .values(next.departments.slice(i, i + 500).map((d) => ({ id: d.id, parentId: d.parentId, name: d.name, managerIds: d.managerIds ?? [] })));
       }
       for (let i = 0; i < next.users.length; i += 500) {
         await tx.insert(schema.orgUsers).values(
@@ -48,7 +50,10 @@ async function read(db: Db | Tx): Promise<OrgSnapshot | undefined> {
   const [departments, users] = await Promise.all([db.select().from(schema.orgDepartments), db.select().from(schema.orgUsers)]);
   if (departments.length === 0 && users.length === 0) return undefined;
   return {
-    departments: departments.map((d) => ({ id: d.id, parentId: d.parentId ?? null, name: d.name })),
+    departments: departments.map((d) => {
+      const managerIds = d.managerIds as string[];
+      return { id: d.id, parentId: d.parentId ?? null, name: d.name, ...(managerIds.length > 0 ? { managerIds } : {}) };
+    }),
     users: users.map((u) => ({
       id: u.id,
       name: u.name,

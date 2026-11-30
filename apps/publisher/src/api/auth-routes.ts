@@ -21,6 +21,7 @@ const personBody = z.object({
 });
 const newPersonBody = personBody.extend({ isAdmin: z.boolean().optional() });
 const adminBody = z.object({ isAdmin: z.boolean() });
+const managersBody = z.object({ managerIds: z.array(z.string().max(200)).max(50) });
 
 export interface AuthRouteOptions {
   allowedOrigins: ReadonlySet<string>;
@@ -153,6 +154,11 @@ export function registerAuthRoutes(
     app.post<{ Params: { id: string } }>("/api/admin/departments/:id", async (req) => {
       const user = await admin(req);
       await organization.updateDepartment(user.id, req.params.id, departmentBody.parse(req.body));
+      return { ok: true };
+    });
+    app.post<{ Params: { id: string } }>("/api/admin/departments/:id/managers", async (req) => {
+      const user = await admin(req);
+      await organization.setDepartmentManagers(user.id, req.params.id, managersBody.parse(req.body).managerIds);
       return { ok: true };
     });
     app.post<{ Params: { id: string } }>("/api/admin/departments/:id/delete", async (req) => {

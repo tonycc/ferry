@@ -67,8 +67,10 @@ watch(releaseTotal, (next, prev) => {
 });
 
 const running = computed(() => app.value?.releases.some((r) => !r.done) ?? false);
-const canRollback = computed(() => !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished && !running.value);
-const canUnpublish = computed(() => !!app.value && !app.value.unpublished && !running.value);
+/** false:下级员工的应用。只能查看、调整可见范围;回滚、下线、日志、密钥只有负责人本人能操作 */
+const isOwner = computed(() => app.value?.isOwner ?? false);
+const canRollback = computed(() => isOwner.value && !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished && !running.value);
+const canUnpublish = computed(() => isOwner.value && !!app.value && !app.value.unpublished && !running.value);
 const reachable = computed(() => !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished);
 
 // ---- 可视化发布流水线阶段(回滚只执行检查代码、构建部署、健康检查三步) ----
@@ -139,6 +141,7 @@ async function load(manual = false) {
     if (disposed || seq !== appSeq) return;
     app.value = detail;
     if (!savingVisibility.value) visibility.value = detail.visibility;
+    if (!detail.isOwner && tab.value !== "releases") tab.value = "releases";
   } catch (err) {
     if (disposed || seq !== appSeq) return;
     ElMessage.error((err as Error).message);
@@ -283,7 +286,7 @@ async function unpublish() {
 }
 
 async function expand(row: ReleaseSummary) {
-  if (!row.error || row.releaseId in releaseLogs.value) return;
+  if (!row.error || row.releaseId in releaseLogs.value || !isOwner.value) return;
   try {
     const view = await api.get<ReleaseView>(`/api/releases/${row.releaseId}`);
     if (!disposed) releaseLogs.value[row.releaseId] = view.error?.logs || "(没有日志)";
@@ -355,6 +358,7 @@ function duration(r: ReleaseSummary): string {
 }
 
 watch(tab, (t) => {
+  if (!isOwner.value) return;
   if (t === "logs" && !rawLogs.value && !logError.value) void loadLogs(true);
   if (t === "secrets") void loadSecrets();
   if (t !== "logs") autoRefreshLogs.value = false;
@@ -392,17 +396,19 @@ watch(
     releaseLogs.value = {};
     secrets.value = [];
     if (route.hash === "#secrets") tab.value = "secrets";
-    if (tab.value === "secrets") void loadSecrets();
-    if (tab.value === "logs") void loadLogs(true);
-    void load();
+    void loadWithTab();
   },
 );
 
-onMounted(() => {
-  void load();
+/** 应用详情读到之后再读密钥、日志:下级员工的应用不读(只有负责人本人能看) */
+async function loadWithTab() {
+  await load();
+  if (!isOwner.value) return;
   if (tab.value === "secrets") void loadSecrets();
   if (tab.value === "logs") void loadLogs(true);
-});
+}
+
+onMounted(() => void loadWithTab());
 
 onBeforeUnmount(() => {
   disposed = true;
@@ -427,7 +433,7 @@ onBeforeUnmount(() => {
         type="info"
         :closable="false"
         show-icon
-        title="应用已下线，数据保留。让 Agent 用同一个应用名重新发布即可恢复。"
+:title="isOwner ? '应用已下线，数据保留。让 Agent 用同一个应用名重新发布即可恢复。' : `应用已下线，数据保留。负责人 ${app.ownerName} 重新发布即可恢复。`"
         description="长期不用的已下线应用，平台管理员可能会彻底删除，删除后数据无法恢复。"
       />
 
@@ -441,6 +447,7 @@ onBeforeUnmount(() => {
                 <span class="hero-app-name">{{ app.name }}</span>
                 <StatusTag :type="appStatus(app)[1]" :pulse="reachable || running">{{ appStatus(app)[0] }}</StatusTag>
                 <VisibilityChip :value="app.visibility" />
+                <span v-if="!isOwner" class="team-tag" title="你是负责人的上级（部门负责人），可以查看并调整谁能看">下级的应用</span>
               </div>
               <div class="hero-url-row">
                 <a v-if="reachable" class="url-link" :href="app.url" target="_blank" rel="noopener">
@@ -465,15 +472,21 @@ onBeforeUnmount(() => {
             <el-button v-if="reachable" tag="a" :href="app.url" target="_blank" rel="noopener" type="primary">
               打开应用 <el-icon class="el-icon--right"><TopRight /></el-icon>
             </el-button>
-            <el-button :disabled="!canRollback || !!acting" :loading="acting === 'rollback'" @click="rollback">回到上一版本</el-button>
-            <el-button :disabled="!canUnpublish || !!acting" :loading="acting === 'unpublish'" type="danger" plain @click="unpublish">
-              {{ acting === "unpublish" ? "正在下线…" : "下线应用" }}
-            </el-button>
+            <template v-if="isOwner">
+              <el-button :disabled="!canRollback || !!acting" :loading="acting === 'rollback'" @click="rollback">回到上一版本</el-button>
+              <el-button :disabled="!canUnpublish || !!acting" :loading="acting === 'unpublish'" type="danger" plain @click="unpublish">
+                {{ acting === "unpublish" ? "正在下线…" : "下线应用" }}
+              </el-button>
+            </template>
           </div>
         </div>
 
         <!-- 运行环境摘要胶囊 -->
         <div class="meta-strip">
+          <div class="meta-item">
+            <span class="meta-label">负责人</span>
+            <span class="meta-value">{{ isOwner ? `${app.ownerName}（我）` : app.ownerName }}</span>
+          </div>
           <div class="meta-item">
             <span class="meta-label">监听端口</span>
             <span class="meta-value code-val">{{ app.port ?? "—" }}</span>
@@ -529,9 +542,10 @@ onBeforeUnmount(() => {
             <div class="panel-title">谁能访问这个应用</div>
             <p class="vis-sub">
               {{
-                app.visibilityPinned
+                (app.visibilityPinned
                   ? "以这里的设置为准，Agent 重新发布时 app.yaml 里的 visibility 不再覆盖。"
-                  : "首次上线前按 app.yaml 设置；在这里修改一次后将锁定以控制台为准。"
+                  : "首次上线前按 app.yaml 设置；在这里修改一次后将锁定以控制台为准。") +
+                (isOwner ? "" : `你修改后会通知负责人 ${app.ownerName}。`)
               }}
             </p>
           </div>
@@ -575,11 +589,11 @@ onBeforeUnmount(() => {
                           <p class="expand-msg">{{ row.error.message }}</p>
                           <p v-if="row.error.hint" class="muted">处理建议：{{ row.error.hint }}</p>
                         </div>
-                        <el-button size="small" type="primary" plain :icon="CopyDocument" @click="copyFailureForAgent(row)">
+                        <el-button v-if="isOwner" size="small" type="primary" plain :icon="CopyDocument" @click="copyFailureForAgent(row)">
                           复制报错给 Agent 修复
                         </el-button>
                       </div>
-                      <div class="terminal-box">
+                      <div v-if="isOwner" class="terminal-box">
                         <div class="terminal-header">
                           <span class="terminal-dots"><i /><i /><i /></span>
                           <span>失败日志</span>
@@ -626,7 +640,7 @@ onBeforeUnmount(() => {
             <TableFooter v-model:current-page="releasePage" v-model:page-size="releasePageSize" :total="releaseTotal" unit="次发布" :page-sizes="[10, 20, 50]" />
           </el-tab-pane>
 
-          <el-tab-pane :label="secrets.length ? `应用密钥 (${secrets.length})` : '应用密钥'" name="secrets">
+          <el-tab-pane v-if="isOwner" :label="secrets.length ? `应用密钥 (${secrets.length})` : '应用密钥'" name="secrets">
             <div class="secret-banner">
               <div class="secret-banner-icon"><el-icon><Lock /></el-icon></div>
               <div>
@@ -671,7 +685,7 @@ onBeforeUnmount(() => {
             </el-table>
           </el-tab-pane>
 
-          <el-tab-pane label="运行日志" name="logs">
+          <el-tab-pane v-if="isOwner" label="运行日志" name="logs">
             <div class="log-toolbar">
               <div class="filter-bar">
                 <el-input
@@ -745,6 +759,15 @@ onBeforeUnmount(() => {
 .hero-identity { display: flex; align-items: center; gap: 14px; min-width: 0; }
 .hero-title-wrap { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .hero-name-row { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.team-tag {
+  padding: 1px 8px;
+  border-radius: var(--radius-tag);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.6;
+}
 .hero-app-name {
   color: var(--color-text-heading);
   font-size: 20px;

@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { ArrowRight, CopyDocument, Grid, Key, List, Refresh, Search, TopRight } from "@element-plus/icons-vue";
+import { ArrowRight, CopyDocument, Grid, Key, List, Refresh, Search, TopRight, User } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { computed, onMounted, ref } from "vue";
 import { useRouter } from "vue-router";
-import { api, type AppView } from "../api";
+import { api, type MyAppView } from "../api";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
 import StatCards, { type StatKey } from "../components/StatCards.vue";
@@ -14,7 +14,10 @@ import { useLocalPagination } from "../composables/useLocalPagination";
 import { appStatKey, appStatus } from "../labels";
 
 const router = useRouter();
-const apps = ref<AppView[]>([]);
+const apps = ref<MyAppView[]>([]);
+/** 有下级员工的应用时(自己是部门负责人)按负责人筛选:全部 / 我负责的 / 下级的 */
+const scope = ref<"all" | "mine" | "team">("all");
+const hasTeam = computed(() => apps.value.some((a) => !a.isOwner));
 const loading = ref(true);
 const refreshing = ref(false);
 /** 点统计卡片只看这一种状态的应用,再点一次取消 */
@@ -29,7 +32,7 @@ function setViewMode(mode: "cards" | "table") {
 
 const counts = computed(() => {
   const result: Record<StatKey, number> = { live: 0, pending: 0, offline: 0, disabled: 0 };
-  for (const app of apps.value) result[appStatKey(app)]++;
+  for (const app of scoped.value) result[appStatKey(app)]++;
   return result;
 });
 
@@ -40,18 +43,28 @@ const STAT_LABEL: Record<StatKey, string> = {
   disabled: "已停用的应用",
 };
 
+const scoped = computed(() =>
+  apps.value.filter((a) => scope.value === "all" || (scope.value === "mine" ? a.isOwner : !a.isOwner)),
+);
+
 const sorted = computed(() => {
   const q = keyword.value.trim().toLowerCase();
-  return apps.value
+  return scoped.value
     .filter((a) => !stat.value || appStatKey(a) === stat.value)
-    .filter((a) => !q || a.name.toLowerCase().includes(q) || a.url.toLowerCase().includes(q))
-    .sort((a, b) => appStatus(a)[2] - appStatus(b)[2] || a.name.localeCompare(b.name));
+    .filter((a) => !q || [a.name, a.url, a.ownerName].some((v) => v.toLowerCase().includes(q)))
+    .sort((a, b) => Number(b.isOwner) - Number(a.isOwner) || appStatus(a)[2] - appStatus(b)[2] || a.name.localeCompare(b.name));
 });
 
-const filtering = computed(() => !!stat.value || !!keyword.value.trim());
-const { currentPage, pageSize, total, pagedItems } = useLocalPagination(sorted, [stat, keyword], 12);
+const filtering = computed(() => !!stat.value || !!keyword.value.trim() || scope.value !== "all");
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(sorted, [stat, keyword, scope], 12);
 
-const reachable = (app: AppView) => app.live && !app.disabled && !app.unpublished;
+const reachable = (app: MyAppView) => app.live && !app.disabled && !app.unpublished;
+
+function resetFilters() {
+  stat.value = undefined;
+  keyword.value = "";
+  scope.value = "all";
+}
 
 const EXAMPLE_PROMPTS = [
   "用 Ferry 的模板帮我做一个部门周报汇总小工具，支持提交和按周查看，完成后发布给本部门同事用。",
@@ -62,7 +75,7 @@ async function load(isRefresh = false) {
   if (isRefresh) refreshing.value = true;
   else loading.value = true;
   try {
-    apps.value = await api.get<AppView[]>("/api/apps");
+    apps.value = await api.get<MyAppView[]>("/api/apps");
   } catch (err) {
     ElMessage.error((err as Error).message);
   } finally {
@@ -134,11 +147,16 @@ onMounted(() => void load());
           <el-button v-if="stat" link type="primary" @click="stat = undefined">查看全部</el-button>
         </div>
         <div class="filter-bar">
+          <el-radio-group v-if="hasTeam" v-model="scope" title="你是部门负责人:下级员工的应用也列在这里，可以查看和调整谁能看">
+            <el-radio-button value="all">全部</el-radio-button>
+            <el-radio-button value="mine">我负责的</el-radio-button>
+            <el-radio-button value="team">下级的</el-radio-button>
+          </el-radio-group>
           <el-input
             v-model="keyword"
             clearable
             :prefix-icon="Search"
-            placeholder="搜索应用名或访问地址"
+            :placeholder="hasTeam ? '搜索应用名、访问地址或负责人' : '搜索应用名或访问地址'"
             style="width: 240px"
           />
           <div class="view-switch" role="group" aria-label="切换视图">
@@ -190,11 +208,15 @@ onMounted(() => void load());
               </button>
             </div>
 
+            <p v-if="!row.isOwner" class="app-card-owner">
+              <el-icon><User /></el-icon>负责人：{{ row.ownerName }}<span class="owner-tag">下级的应用</span>
+            </p>
+
             <p v-if="row.disabled && row.disabledReason" class="app-card-reason">停用原因：{{ row.disabledReason }}</p>
 
             <div class="app-card-footer" @click.stop>
               <router-link :to="`/apps/${row.name}`" class="card-action">
-                管理详情 <el-icon><ArrowRight /></el-icon>
+                {{ row.isOwner ? "管理详情" : "查看详情" }} <el-icon><ArrowRight /></el-icon>
               </router-link>
               <el-button
                 v-if="reachable(row)"
@@ -214,7 +236,7 @@ onMounted(() => void load());
         <div v-else-if="!loading" class="empty">
           <p class="empty-title">没有符合条件的应用</p>
           <p class="muted">可以清空搜索关键词或取消状态筛选查看全部应用。</p>
-          <el-button v-if="filtering" link type="primary" @click="stat = undefined; keyword = ''">重置筛选</el-button>
+          <el-button v-if="filtering" link type="primary" @click="resetFilters">重置筛选</el-button>
         </div>
       </template>
 
@@ -224,7 +246,7 @@ onMounted(() => void load());
         class="data-table"
         :data="pagedItems"
         row-class-name="clickable"
-        @row-click="(row: AppView) => router.push(`/apps/${row.name}`)"
+        @row-click="(row: MyAppView) => router.push(`/apps/${row.name}`)"
       >
         <el-table-column label="应用" min-width="200">
           <template #default="{ row }">
@@ -255,6 +277,12 @@ onMounted(() => void load());
             </div>
           </template>
         </el-table-column>
+        <el-table-column v-if="hasTeam" label="负责人" width="140">
+          <template #default="{ row }">
+            <span>{{ row.isOwner ? "我" : row.ownerName }}</span>
+            <span v-if="!row.isOwner" class="owner-tag">下级</span>
+          </template>
+        </el-table-column>
         <el-table-column label="谁能看" width="120">
           <template #default="{ row }"><VisibilityChip :value="row.visibility" /></template>
         </el-table-column>
@@ -265,13 +293,13 @@ onMounted(() => void load());
         </el-table-column>
         <el-table-column width="100" align="right">
           <template #default="{ row }">
-            <el-button link type="primary" @click.stop="router.push(`/apps/${row.name}`)">管理</el-button>
+            <el-button link type="primary" @click.stop="router.push(`/apps/${row.name}`)">{{ row.isOwner ? "管理" : "查看" }}</el-button>
           </template>
         </el-table-column>
         <template #empty>
           <div v-if="!loading" class="empty">
             <p class="empty-title">没有符合条件的应用</p>
-            <el-button v-if="filtering" link type="primary" @click="stat = undefined; keyword = ''">重置筛选</el-button>
+            <el-button v-if="filtering" link type="primary" @click="resetFilters">重置筛选</el-button>
           </div>
         </template>
       </el-table>
@@ -282,7 +310,7 @@ onMounted(() => void load());
         :total="total"
         :page-sizes="[12, 24, 48]"
         unit="个应用"
-        :summary="filtering ? `筛选出 ${total} 个，共 ${apps.length} 个应用` : undefined"
+        :summary="filtering ? `筛选出 ${total} 个，共 ${apps.length} 个应用` : hasTeam ? `共 ${apps.length} 个应用（含下级的 ${apps.length - apps.filter((a) => a.isOwner).length} 个）` : undefined"
       />
     </div>
   </section>
@@ -359,6 +387,24 @@ onMounted(() => void load());
   background: var(--color-bg-page);
   border: 1px solid #EEF2F6;
   font-size: 12px;
+}
+.app-card-owner {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: -4px 0 0;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+}
+.owner-tag {
+  margin-left: 6px;
+  padding: 0 6px;
+  border-radius: var(--radius-tag);
+  background: var(--color-brand-soft);
+  color: var(--color-brand);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 18px;
 }
 .app-card-reason {
   margin: -4px 0 0;

@@ -1,0 +1,1 @@
+ALTER TABLE "org_departments" ADD COLUMN "manager_ids" jsonb DEFAULT '[]'::jsonb NOT NULL;
