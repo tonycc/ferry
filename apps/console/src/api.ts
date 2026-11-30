@@ -110,7 +110,7 @@ export interface AppDetail extends MyAppView {
 
 /** 转交弹窗:现负责人和可以转给的在职同事 */
 export interface TransferCandidates {
-  owner: { id: string; name: string; active: boolean; departmentNames: string[] };
+  owner: { id: string; name: string; active: boolean; departmentIds: string[]; departmentNames: string[] };
   /** 应用在线:新负责人的在线应用满了就不能转 */
   online: boolean;
   maxAppsPerUser: number;

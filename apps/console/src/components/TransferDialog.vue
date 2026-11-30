@@ -65,8 +65,9 @@ const impact = computed(() => {
   const to = target.value;
   const owner = data.value?.owner;
   if (!to || !owner) return [];
+  // 按部门 ID 比较:不同部门可能同名(如两个事业部下都有“综合组”)
   const sameDepts =
-    to.departmentNames.length === owner.departmentNames.length && to.departmentNames.every((d) => owner.departmentNames.includes(d));
+    to.departmentIds.length === owner.departmentIds.length && to.departmentIds.every((d) => owner.departmentIds.includes(d));
   const lines: string[] = [];
   switch (props.visibility) {
     case "department":

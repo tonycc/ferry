@@ -115,8 +115,13 @@ const running = computed(() => app.value?.releases.some((r) => !r.done) ?? false
 const isOwner = computed(() => app.value?.isOwner ?? false);
 const canRollback = computed(() => isOwner.value && !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished && !running.value);
 const canUnpublish = computed(() => isOwner.value && !!app.value && !app.value.unpublished && !running.value);
-/** 上线过才有代码可以下载(在线版本,已下线的应用是最后一次上线的版本) */
-const canDownload = computed(() => isOwner.value && releases.value.some((r) => r.state === "LIVE"));
+/**
+ * 上线过才有代码可以下载(在线版本,已下线的应用是最后一次上线的版本)。
+ * releases 只有最近 50 条,所以先看应用状态;已下线但从没上线过时,点了由接口说明原因
+ */
+const canDownload = computed(
+  () => isOwner.value && !!app.value && (app.value.live || app.value.unpublished || releases.value.some((r) => r.state === "LIVE")),
+);
 const reachable = computed(() => !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished);
 
 // ---- 可视化发布流水线阶段(回滚只执行检查代码、构建部署、健康检查三步) ----

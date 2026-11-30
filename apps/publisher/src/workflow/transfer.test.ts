@@ -246,6 +246,46 @@ describe.each(storeCases("ferry_test_transfer"))("存储:$name", (c) => {
       expect((await store.getApp("ledger"))?.ownerId).toBe(bob.id);
     });
 
+    it("转交和下线、管理员删除互斥:一个进行中时另一个被拒绝", async () => {
+      const { service, store, adapters, publish } = setup();
+      await publish(dave);
+
+      // 下线进行中(部署平台删应用还没返回)时转交被拒绝
+      let releaseRemove!: () => void;
+      let removing!: () => void;
+      const removeEntered = new Promise<void>((resolve) => (removing = resolve));
+      const removeApp = adapters.platform.removeApp.bind(adapters.platform);
+      adapters.platform.removeApp = async (id: string) => {
+        removing();
+        await new Promise<void>((resolve) => (releaseRemove = resolve));
+        return removeApp(id);
+      };
+      const unpublishing = service.unpublish(dave, "ledger");
+      await removeEntered;
+      await expect(service.transferApp(dave, "ledger", bob.id)).rejects.toMatchObject({ code: "conflict" });
+      releaseRemove();
+      await unpublishing;
+      adapters.platform.removeApp = removeApp;
+
+      // 转交进行中(存储还没返回)时下线、删除被拒绝
+      let releaseTransfer!: () => void;
+      let entering!: () => void;
+      const transferEntered = new Promise<void>((resolve) => (entering = resolve));
+      const transfer = store.transferApp.bind(store);
+      store.transferApp = async (...args) => {
+        entering();
+        await new Promise<void>((resolve) => (releaseTransfer = resolve));
+        return transfer(...args);
+      };
+      const transferring = service.transferApp(dave, "ledger", bob.id);
+      await transferEntered;
+      await expect(service.unpublish(dave, "ledger")).rejects.toMatchObject({ code: "conflict" });
+      await expect(service.deleteApp(admin, "ledger")).rejects.toMatchObject({ code: "conflict" });
+      releaseTransfer();
+      await transferring;
+      expect((await store.getApp("ledger"))?.ownerId).toBe(bob.id);
+    });
+
     it("原负责人手里还没用的上传地址随转交作废", async () => {
       const { service, publish } = setup();
       await publish(dave);
@@ -262,7 +302,7 @@ describe.each(storeCases("ferry_test_transfer"))("存储:$name", (c) => {
       const { service, publish } = setup();
       await publish(dave);
       const result = await service.transferCandidates(dave, "ledger");
-      expect(result.owner).toEqual({ id: dave.id, name: "Dave", active: true, departmentNames: ["应付组"] });
+      expect(result.owner).toEqual({ id: dave.id, name: "Dave", active: true, departmentIds: ["finance-ap"], departmentNames: ["应付组"] });
       expect(result.online).toBe(true);
       const ids = result.candidates.map((u) => u.id);
       expect(ids).toContain(carol.id);
@@ -302,6 +342,15 @@ describe.each(storeCases("ferry_test_transfer"))("存储:$name", (c) => {
       await service.unpublish(dave, "ledger");
       await service.transferApp(dave, "ledger", carol.id);
       expect((await service.downloadArchive(carol, "ledger")).version).toBe(version);
+    });
+
+    it("同一个人同一个应用最多同时有 3 个没用过的下载地址,再签发时作废最早的", async () => {
+      const { service, publish } = setup();
+      await publish(dave);
+      const urls = [];
+      for (let i = 0; i < 4; i++) urls.push((await service.prepareDownload(dave, "ledger")).downloadUrl);
+      await expect(service.receiveDownload(tokenOf(urls[0]!))).rejects.toMatchObject({ code: "not_found" });
+      for (const url of urls.slice(1)) expect((await service.receiveDownload(tokenOf(url))).name).toBe("ledger");
     });
 
     it("agent 下载:一次性地址,用过、或应用转交给别人后失效", async () => {
