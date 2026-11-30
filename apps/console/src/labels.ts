@@ -4,12 +4,14 @@ export const VISIBILITY: Record<Visibility, string> = {
   self: "仅自己",
   department: "本部门",
   company: "全公司",
+  custom: "指定范围",
 };
 
 export const VISIBILITY_HINT: Record<Visibility, string> = {
   self: "只有负责人本人和他的上级能打开",
   department: "同部门、上级部门的同事和负责人的上级能打开",
   company: "公司所有同事都能打开",
+  custom: "只有选中的部门和人员能打开（负责人本人和他的上级也能）",
 };
 
 export type TagType = "success" | "warning" | "danger" | "info" | "primary";
@@ -137,6 +139,15 @@ function via(d: Record<string, unknown>): string {
   return d.via === "cli" ? "(命令行)" : d.via === "setup" ? "(设置向导)" : "";
 }
 
+/** 审计日志里“指定范围”的名单,写成一句 */
+function audienceText(raw: unknown): string {
+  if (!raw || typeof raw !== "object") return "";
+  const a = raw as { departments?: unknown[]; users?: unknown[] };
+  const items = [...(a.departments ?? []), ...(a.users ?? [])].map(String);
+  if (items.length === 0) return "";
+  return `:${items.slice(0, 6).join("、")}${items.length > 6 ? ` 等 ${items.length} 项` : ""}`;
+}
+
 /** 审计记录的细节,写成一句话 */
 export function auditDetail(e: AuditEvent): string {
   const d = e.detail;
@@ -154,6 +165,7 @@ export function auditDetail(e: AuditEvent): string {
       return (
         `${VISIBILITY[d.from as Visibility] ?? d.from} → ${VISIBILITY[d.to as Visibility] ?? d.to}` +
         (d.source === "app.yaml" ? "(发布时按 app.yaml 设置)" : "") +
+        audienceText(d.audience) +
         (d.byManager ? "(上级修改)" : "")
       );
     case "secret.set":

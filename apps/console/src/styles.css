@@ -359,6 +359,11 @@ a.app-cell-name:hover { color: var(--color-brand-dark); text-decoration: none; }
   border-color: #CFEBFD;
   color: #0284C7;
 }
+.vis-chip.custom {
+  background: #F5F3FF;
+  border-color: #DDD6FE;
+  color: #6D28D9;
+}
 
 /* ---- 终端风格代码块 ---- */
 .terminal-box {

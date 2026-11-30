@@ -139,4 +139,47 @@ describe("canAccess", () => {
       expect(await canAccess(app("self"), viewer("x"), dir)).toBe(true);
     });
   });
+
+  describe("指定范围(custom)", () => {
+    const custom = (audience: { departments: { id: string; includeSub: boolean }[]; users: string[] }) => ({
+      ownerId: "alice",
+      visibility: "custom" as const,
+      audience,
+    });
+
+    it("名单里的人能访问,别人不能", async () => {
+      const dir = org();
+      const target = custom({ departments: [], users: ["bob"] });
+      expect(await canAccess(target, viewer("bob", "sales"), dir)).toBe(true);
+      expect(await canAccess(target, viewer("carol", "finance-ap"), dir)).toBe(false);
+    });
+
+    it("选中的部门:不含下级时只有直属的人;含下级时各级下级部门都算", async () => {
+      const dir = org();
+      const direct = custom({ departments: [{ id: "finance", includeSub: false }], users: [] });
+      expect(await canAccess(direct, viewer("frank", "finance"), dir)).toBe(true);
+      expect(await canAccess(direct, viewer("gina", "finance-ap-east"), dir)).toBe(false);
+      const withSub = custom({ departments: [{ id: "finance", includeSub: true }], users: [] });
+      expect(await canAccess(withSub, viewer("gina", "finance-ap-east"), dir)).toBe(true);
+      expect(await canAccess(withSub, viewer("hank", "sales"), dir)).toBe(false);
+    });
+
+    it("选根部门并含下级等于全公司在组织架构里的人;和本部门可见不同,不看负责人在哪个部门", async () => {
+      const dir = org();
+      const all = custom({ departments: [{ id: "company", includeSub: true }], users: [] });
+      expect(await canAccess(all, viewer("hank", "sales"), dir)).toBe(true);
+      expect(await canAccess(all, viewer("nobody"), dir)).toBe(false);
+      const salesOnly = custom({ departments: [{ id: "sales", includeSub: false }], users: [] });
+      expect(await canAccess(salesOnly, viewer("bob", "finance-ap"), dir)).toBe(false);
+    });
+
+    it("负责人本人和他的上级不论名单都能访问;没有名单时只有他们能访问", async () => {
+      const dir = org();
+      dir.setDepartmentManagers("finance", ["cfo"]);
+      const empty = { ownerId: "alice", visibility: "custom" as const };
+      expect(await canAccess(empty, viewer("alice"), dir)).toBe(true);
+      expect(await canAccess(empty, viewer("cfo"), dir)).toBe(true);
+      expect(await canAccess(empty, viewer("bob", "finance-ap"), dir)).toBe(false);
+    });
+  });
 });

@@ -1,5 +1,5 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { manifestSchema, parseManifest, type Manifest, type Visibility } from "@ferry/manifest";
+import { manifestSchema, parseManifest, type Manifest } from "@ferry/manifest";
 import type { Adapters } from "./adapters/types";
 import { canAccess } from "./authz/decide";
 import { UserError } from "./errors";
@@ -9,7 +9,7 @@ import type { TemplateFile, TemplateLibrary, TemplateSummary } from "./templates
 import { pruneArchives } from "./workflow/retention";
 import { checkArchiveEntries, checkArchiveLayout, hasCustomZipDockerfile, readZipFile, replaceZipDockerfile, zipEntryNames } from "./zip";
 import { isTerminal, type ReleaseState } from "./workflow/states";
-import type { AppRecord, ReleaseError, ReleaseRecord, Store, StoreMutation, UploadTicket } from "./workflow/store";
+import type { AppRecord, AppVisibility, Audience, ReleaseError, ReleaseRecord, Store, StoreMutation, UploadTicket } from "./workflow/store";
 import { MAX_SECRETS_PER_APP, validateSecretName, validateSecretValue, type SecretBox } from "./secrets";
 import { memoryAuditLog, type AuditLog } from "./audit/log";
 import type { AuditAction } from "./audit/store";
@@ -92,8 +92,16 @@ export interface MyAppView extends AppView {
   isOwner: boolean;
 }
 
+/** 指定范围的名单,带上名称(控制台显示用);已不在组织架构里的部门、人员显示 ID */
+export interface AudienceView {
+  departments: { id: string; name: string; includeSub: boolean }[];
+  users: { id: string; name: string; active: boolean }[];
+}
+
 /** 控制台的应用详情 */
 export interface AppDetailView extends MyAppView {
+  /** 指定范围的名单。visibility 不是 custom 时也可能有(以前设过),用来在控制台上预先填好 */
+  audience?: AudienceView;
   /** 为 true 时可见范围以控制台为准,发布时不再用 app.yaml 里的值 */
   visibilityPinned: boolean;
   createdAt: string;
@@ -447,7 +455,11 @@ export class PublisherService {
     });
     this.schedule(release.id);
     const view = toView(release);
-    if (app.visibilityPinned && manifest.visibility !== app.visibility) {
+    if (app.visibility === "custom" && manifest.visibility !== "self") {
+      view.notice =
+        `app.yaml 里的 visibility(${manifest.visibility})已忽略:这个应用在控制台上设成了“指定范围”(只给选中的部门和人员看),` +
+        "app.yaml 表达不了。可以把 app.yaml 的 visibility 改回 self;用户要改可见范围时请他到 Ferry 控制台的应用详情页修改";
+    } else if (app.visibilityPinned && app.visibility !== "custom" && manifest.visibility !== app.visibility) {
       view.notice =
         `app.yaml 里的 visibility(${manifest.visibility})和应用当前的可见范围(${app.visibility})不同,已忽略:` +
         `应用上线后可见范围以控制台为准。请把 app.yaml 的 visibility 改成 ${app.visibility};` +
@@ -471,6 +483,7 @@ export class PublisherService {
     return {
       ...(await this.toMyAppView(user, app)),
       visibilityPinned: app.visibilityPinned ?? false,
+      ...(app.audience ? { audience: await this.audienceView(app.audience) } : {}),
       createdAt: app.createdAt.toISOString(),
       port: latest?.port,
       healthcheck: latest?.healthcheck,
@@ -496,18 +509,30 @@ export class PublisherService {
   async setVisibility(
     user: User,
     appName: string,
-    visibility: Visibility,
-    options: { allowManager?: boolean } = {},
+    visibility: AppVisibility,
+    options: { allowManager?: boolean; audience?: Audience } = {},
   ): Promise<MyAppView> {
     // agent(MCP)只操作本人的应用;控制台上上级也能改
     const app = options.allowManager ? await this.viewableApp(user, appName) : await this.ownApp(user, appName);
+    let audience: Audience | undefined;
+    if (visibility === "custom") {
+      if (!options.audience) throw new UserError("invalid_input", "“指定范围”要选部门或人员");
+      audience = await this.checkAudience(options.audience);
+    }
     const from = app.visibility;
+    const audienceChanged = !!audience && JSON.stringify(audience) !== JSON.stringify(app.audience);
     app.visibility = visibility;
     app.visibilityPinned = true;
-    await this.store.setAppVisibility(app.name, visibility, true);
-    if (from !== visibility) {
+    if (audience) app.audience = audience;
+    await this.store.setAppVisibility(app.name, visibility, true, audience);
+    if (from !== visibility || audienceChanged) {
       const byManager = app.ownerId !== user.id;
-      await this.audit.record(user.id, "app.visibility", app, { from, to: visibility, ...(byManager ? { byManager } : {}) });
+      await this.audit.record(user.id, "app.visibility", app, {
+        from,
+        to: visibility,
+        ...(audience ? { audience: await this.audienceSummary(audience) } : {}),
+        ...(byManager ? { byManager } : {}),
+      });
       if (byManager) {
         const name = (await this.adapters.directory.nameOf(user.id)) ?? user.id;
         await this.adapters.notifier
@@ -990,6 +1015,62 @@ export class PublisherService {
     }
   }
 
+  /** 检查并规范化指定范围:去重、部门和人员都要在组织架构里(人员要在职)、至少选一项 */
+  private async checkAudience(input: Audience): Promise<Audience> {
+    const { directory } = this.adapters;
+    const departments = [...new Map(input.departments.map((d) => [d.id, { id: d.id, includeSub: !!d.includeSub }])).values()];
+    const users = [...new Set(input.users)];
+    if (departments.length === 0 && users.length === 0) throw new UserError("invalid_input", "“指定范围”至少要选一个部门或一个人");
+    if (departments.length > MAX_AUDIENCE_DEPARTMENTS) throw new UserError("invalid_input", `最多选 ${MAX_AUDIENCE_DEPARTMENTS} 个部门`);
+    if (users.length > MAX_AUDIENCE_USERS) throw new UserError("invalid_input", `最多选 ${MAX_AUDIENCE_USERS} 个人`);
+    for (const d of departments) {
+      if ((await directory.departmentNameOf(d.id)) === undefined) {
+        throw new UserError("invalid_input", "选的部门不存在,可能刚被删除了,请刷新页面");
+      }
+    }
+    for (const id of users) {
+      if (!(await directory.isActive(id))) throw new UserError("invalid_input", "选的人员不存在或已离职,请刷新页面");
+    }
+    return { departments, users };
+  }
+
+  private async audienceView(audience: Audience): Promise<AudienceView> {
+    const { directory } = this.adapters;
+    return {
+      departments: await Promise.all(
+        audience.departments.map(async (d) => ({ ...d, name: (await directory.departmentNameOf(d.id)) ?? d.id })),
+      ),
+      users: await Promise.all(
+        audience.users.map(async (id) => ({ id, name: (await directory.nameOf(id)) ?? id, active: await directory.isActive(id) })),
+      ),
+    };
+  }
+
+  /** 审计日志里记的名单:写当时的名称,以后部门改名、人员离职也看得懂 */
+  private async audienceSummary(audience: Audience): Promise<{ departments: string[]; users: string[] }> {
+    const view = await this.audienceView(audience);
+    return {
+      departments: view.departments.map((d) => (d.includeSub ? `${d.name}(含下级)` : d.name)),
+      users: view.users.map((u) => u.name),
+    };
+  }
+
+  /**
+   * 选“指定范围”时用的组织架构:全部部门和在职人员(只有姓名和部门,不含手机号、工号)。
+   * 任何登录的员工都能读,和钉钉里能看到的通讯录差不多
+   */
+  async audiencePicker(): Promise<{
+    departments: { id: string; parentId: string | null; name: string }[];
+    users: { id: string; name: string; departmentIds: string[] }[];
+  }> {
+    const { directory } = this.adapters;
+    const users = (await directory.listUsers()).filter((u) => u.active);
+    return {
+      departments: await directory.listDepartments(),
+      users: users.map((u) => ({ id: u.id, name: u.name, departmentIds: u.departmentIds })),
+    };
+  }
+
   /** 负责人本人或他的上级能看的应用;别人的应用一律当作不存在 */
   private async viewableApp(user: User, appName: string): Promise<AppRecord> {
     const app = await this.store.getApp(appName);
@@ -1048,7 +1129,9 @@ function requireAdmin(user: User): void {
   if (!user.isAdmin) throw new UserError("forbidden", "只有平台管理员可以执行这个操作");
 }
 
-const VISIBILITY_TEXT: Record<Visibility, string> = { self: "仅自己", department: "本部门", company: "全公司" };
+const VISIBILITY_TEXT: Record<AppVisibility, string> = { self: "仅自己", department: "本部门", company: "全公司", custom: "指定范围" };
+const MAX_AUDIENCE_DEPARTMENTS = 100;
+const MAX_AUDIENCE_USERS = 500;
 
 async function filterAsync<T>(items: T[], keep: (item: T) => Promise<boolean>): Promise<T[]> {
   const flags = await Promise.all(items.map(keep));

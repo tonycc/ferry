@@ -251,6 +251,71 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       await expect(service.status(boss, releaseId)).rejects.toThrow("不存在");
     });
 
+    it("指定范围:控制台设部门和人员,网关按名单放行;agent 入口设不了,改三档后保留名单", async () => {
+      const { adapters, service, publish } = setup();
+      adapters.directory.replace({
+        departments: [
+          { id: "local:company", parentId: null, name: "公司" },
+          { id: "local:sales", parentId: "local:company", name: "销售部" },
+          { id: "local:sales-east", parentId: "local:sales", name: "华东组" },
+        ],
+        users: [
+          { id: "alice", name: "Alice", active: true, departmentIds: ["local:company"] },
+          { id: "bob", name: "Bob", active: true, departmentIds: ["local:company"] },
+          { id: "carol", name: "Carol", active: true, departmentIds: ["local:sales-east"] },
+          { id: "dan", name: "Dan", active: true, departmentIds: ["local:sales"] },
+          { id: "gone", name: "Gone", active: false, departmentIds: ["local:sales"] },
+        ],
+      });
+      await publish("v1");
+      const v = (id: string, ...departments: string[]) => ({ id, departments });
+
+      await expect(
+        service.setVisibility(alice, "ledger", "custom", { allowManager: true, audience: { departments: [], users: [] } }),
+      ).rejects.toThrow("至少要选");
+      await expect(
+        service.setVisibility(alice, "ledger", "custom", { allowManager: true, audience: { departments: [], users: ["gone"] } }),
+      ).rejects.toThrow("离职");
+      await expect(
+        service.setVisibility(alice, "ledger", "custom", { allowManager: true, audience: { departments: [{ id: "local:nope", includeSub: false }], users: [] } }),
+      ).rejects.toThrow("部门不存在");
+      await expect(service.setVisibility(alice, "ledger", "custom")).rejects.toThrow("要选部门或人员");
+
+      await service.setVisibility(alice, "ledger", "custom", {
+        allowManager: true,
+        audience: { departments: [{ id: "local:sales", includeSub: false }], users: ["bob", "bob"] },
+      });
+      const detail = await service.appDetail(alice, "ledger");
+      expect(detail.visibility).toBe("custom");
+      expect(detail.audience).toEqual({
+        departments: [{ id: "local:sales", name: "销售部", includeSub: false }],
+        users: [{ id: "bob", name: "Bob", active: true }],
+      });
+      expect(await canSee(service, v("bob", "local:company"), "ledger.apps.test")).toBe(true);
+      expect(await canSee(service, v("dan", "local:sales"), "ledger.apps.test")).toBe(true);
+      expect(await canSee(service, v("carol", "local:sales-east"), "ledger.apps.test")).toBe(false);
+
+      await service.setVisibility(alice, "ledger", "custom", {
+        allowManager: true,
+        audience: { departments: [{ id: "local:sales", includeSub: true }], users: [] },
+      });
+      expect(await canSee(service, v("carol", "local:sales-east"), "ledger.apps.test")).toBe(true);
+      expect(await canSee(service, v("bob", "local:company"), "ledger.apps.test")).toBe(false);
+
+      // 发布时 app.yaml 的 visibility 被忽略,并提醒 agent
+      const prepared = await service.prepareApp(alice, "ledger");
+      await service.receiveUpload(tokenOf(prepared.uploadUrl), zipOf("v2", MANIFEST + "visibility: company\n"));
+      const view = await service.publish(alice, { name: "ledger", version: prepared.version });
+      expect(view.notice).toContain("指定范围");
+      await service.settle(view.releaseId);
+      expect((await service.appDetail(alice, "ledger")).visibility).toBe("custom");
+
+      // 改回三档(agent 也能做):名单保留,不起作用
+      await service.setVisibility(alice, "ledger", "self");
+      expect(await canSee(service, v("carol", "local:sales-east"), "ledger.apps.test")).toBe(false);
+      expect((await service.appDetail(alice, "ledger")).audience?.departments[0]?.includeSub).toBe(true);
+    });
+
     it("应用详情:发布历史最新的在前,标出线上版本和失败原因;别人看不到", async () => {
       const { adapters, service, publish } = setup();
       const v1 = await publish("v1");

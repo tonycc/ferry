@@ -29,7 +29,20 @@ export const api = {
   post: <T>(path: string, body: unknown = {}) => request<T>("POST", path, body),
 };
 
-export type Visibility = "self" | "department" | "company";
+/** custom 是“指定范围”:只给选中的部门和人员看,只能在控制台设置 */
+export type Visibility = "self" | "department" | "company" | "custom";
+
+/** 保存“指定范围”时提交的名单 */
+export interface AudienceInput {
+  departments: { id: string; includeSub: boolean }[];
+  users: string[];
+}
+
+/** 选“指定范围”用的组织架构:全部部门和在职人员 */
+export interface OrgPicker {
+  departments: { id: string; parentId: string | null; name: string }[];
+  users: { id: string; name: string; departmentIds: string[] }[];
+}
 export type ReleaseState =
   | "PENDING"
   | "VALIDATING"
@@ -79,6 +92,11 @@ export interface ReleaseSummary {
 }
 
 export interface AppDetail extends MyAppView {
+  /** 指定范围的名单(带名称);以前设过、现在不是指定范围时也会有 */
+  audience?: {
+    departments: { id: string; name: string; includeSub: boolean }[];
+    users: { id: string; name: string; active: boolean }[];
+  };
   visibilityPinned: boolean;
   createdAt: string;
   port?: number;

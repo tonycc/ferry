@@ -55,6 +55,10 @@ export class MemoryDirectory implements Directory {
     }));
   }
 
+  async listDepartments(): Promise<{ id: string; parentId: string | null; name: string }[]> {
+    return [...this.parents].map(([id, parentId]) => ({ id, parentId, name: this.departmentNames.get(id) ?? id }));
+  }
+
   async listUsers(): Promise<DirectoryUser[]> {
     return this.users.map((u) => ({ ...u, departmentIds: [...u.departmentIds] }));
   }
@@ -69,6 +73,17 @@ export class MemoryDirectory implements Directory {
 
   setDepartmentManagers(departmentId: string, managerIds: readonly string[]): void {
     this.managers.set(departmentId, new Set(managerIds));
+  }
+
+  async isWithin(departmentId: string, ancestorId: string): Promise<boolean> {
+    const seen = new Set<string>();
+    let current: string | null | undefined = departmentId;
+    while (typeof current === "string" && !seen.has(current)) {
+      if (current === ancestorId) return true;
+      seen.add(current);
+      current = this.parents.get(current);
+    }
+    return false;
   }
 
   async isManagerOf(managerId: string, userId: string): Promise<boolean> {

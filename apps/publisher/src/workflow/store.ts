@@ -1,10 +1,26 @@
 import type { Manifest, Visibility } from "@ferry/manifest";
 import { isTerminal, type ReleaseState } from "./states";
 
+/**
+ * 应用的可见范围。app.yaml 和 agent 只能设前三档;custom(指定范围)只能在控制台设,
+ * 具体给谁看记在 AppRecord.audience
+ */
+export type AppVisibility = Visibility | "custom";
+
+/** 指定范围:选中的部门(可含下级部门)和人员,访问者满足其一即可 */
+export interface Audience {
+  departments: { id: string; includeSub: boolean }[];
+  users: string[];
+}
+
 export interface AppRecord {
   name: string;
   ownerId: string;
-  visibility: Visibility;
+  visibility: AppVisibility;
+  /**
+   * visibility 为 custom 时生效的名单。切回三档时保留(不起作用),以后再选“指定范围”时还是原来的名单
+   */
+  audience?: Audience;
   /**
    * 为 true 时可见范围以控制台(或 agent 的 set_visibility)为准,发布时不再用 app.yaml 里的值。
    * 应用第一次上线或负责人改过可见范围后变为 true
@@ -116,7 +132,8 @@ export interface Store {
    */
   saveApp(app: AppRecord): Promise<void>;
   /** 单独修改应用的可见范围(负责人或首次上线按 app.yaml 设置时) */
-  setAppVisibility(name: string, visibility: Visibility, pinned: boolean): Promise<void>;
+  /** audience 不传时保留原来的名单 */
+  setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience): Promise<void>;
   /** 设置或清除停用状态 */
   setAppDisabled(name: string, disabled: AppRecord["disabled"]): Promise<void>;
   /**
@@ -286,11 +303,12 @@ export class MemoryStore implements Store {
     this.emit({ kind: "app", appName: app.name, host });
   }
 
-  async setAppVisibility(name: string, visibility: Visibility, pinned: boolean) {
+  async setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience) {
     const host = await this.withLock(`app:${name}`, async () => {
       const current = this.apps.get(name);
       if (!current) throw new Error(`应用 ${name} 不存在`);
       current.visibility = visibility;
+      if (audience) current.audience = structuredClone(audience);
       current.visibilityPinned = pinned ? true : undefined;
       return current.host;
     });

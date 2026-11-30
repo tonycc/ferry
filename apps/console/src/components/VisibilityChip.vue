@@ -2,7 +2,7 @@
 import type { Visibility } from "../api";
 import { VISIBILITY, VISIBILITY_HINT } from "../labels";
 
-/** “谁能看”:带图标与语义配色的胶囊。仅自己是锁,本部门是两个人,全公司是地球 */
+/** “谁能看”:带图标与语义配色的胶囊。仅自己是锁,本部门是两个人,全公司是地球,指定范围是靶心 */
 defineProps<{ value: Visibility }>();
 </script>
 
@@ -15,6 +15,9 @@ defineProps<{ value: Visibility }>();
       <template v-else-if="value === 'department'">
         <circle cx="9" cy="9" r="3.5" /><path d="M2.5 20c0-3.5 3-5.5 6.5-5.5s6.5 2 6.5 5.5" />
         <circle cx="17" cy="8" r="2.5" /><path d="M17 13.5c2.5 0 4.5 1.5 4.5 4" />
+      </template>
+      <template v-else-if="value === 'custom'">
+        <circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="5" /><circle cx="12" cy="12" r="1.5" />
       </template>
       <template v-else>
         <circle cx="12" cy="12" r="9" />
