@@ -15,6 +15,8 @@ export const apps = pgTable(
     visibility: text("visibility").notNull().default("self"),
     /** 为 true 时可见范围以控制台为准,发布时不再用 app.yaml 里的值 */
     visibilityPinned: boolean("visibility_pinned").notNull().default(false),
+    /** 指定范围的名单 { departments: [{ id, includeSub }], users: [id] };visibility 为 custom 时生效 */
+    audience: jsonb("audience"),
     host: text("host").notNull().unique(),
     /** 部署平台上的资源 ID: { projectId, appId, databaseId, domainAttached } */
     platform: jsonb("platform").notNull().default({}),

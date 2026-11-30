@@ -99,7 +99,9 @@ export function createMcpServer(service: PublisherService, user: User): McpServe
     "set_visibility",
     {
       description:
-        "修改应用的可见范围,立即生效。只在用户明确要求时调用。应用上线后可见范围以这里(和网页控制台)的设置为准," +
+        "修改应用的可见范围,立即生效。只在用户明确要求时调用。" +
+        "这里只能设三档;只给某些部门或某几个人看(list_my_apps 里 visibility 为 custom,即“指定范围”)只能由用户在 Ferry 控制台的应用详情页设置," +
+        "用户要这样设时请他去控制台;这里改成三档之一会替换掉指定范围。应用上线后可见范围以这里(和网页控制台)的设置为准," +
         "发布时 app.yaml 里的 visibility 不再起作用;改完后把 app.yaml 也改成一致,免得以后混淆。",
       inputSchema: {
         name: z.string().describe("应用名"),

@@ -149,11 +149,15 @@ export interface Directory {
    * 且在职。自己不算自己的上级。userId 已离职时按他最后所属的部门判断,上级照样能处理他留下的应用
    */
   isManagerOf(managerId: string, userId: string): Promise<boolean>;
+  /** departmentId 是不是 ancestorId 本身或它的下级部门(逐级向上找,含根部门) */
+  isWithin(departmentId: string, ancestorId: string): Promise<boolean>;
   /** 按登录时输入的账号(工号或手机号)找在职的人 */
   findLogin(account: string): Promise<string | undefined>;
   nameOf(userId: string): Promise<string | undefined>;
   /** 组织架构里的全部人员(管理员人员页用),含已离职的 */
   listUsers(): Promise<DirectoryUser[]>;
+  /** 全部部门(选“指定范围”时用) */
+  listDepartments(): Promise<{ id: string; parentId: string | null; name: string }[]>;
   departmentNameOf(departmentId: string): Promise<string | undefined>;
 }
 

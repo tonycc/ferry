@@ -3,10 +3,12 @@ import { and, asc, count, desc, eq, isNull, lte, notInArray, sql } from "drizzle
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
-import type { Manifest, Visibility } from "@ferry/manifest";
+import type { Manifest } from "@ferry/manifest";
 import { TERMINAL_STATES, type ReleaseState } from "../workflow/states";
 import type {
   AppRecord,
+  AppVisibility,
+  Audience,
   MarkUnpublishedResult,
   PrepareAppResult,
   ReleaseError,
@@ -161,10 +163,10 @@ export class PostgresStore implements Store {
     this.emit({ kind: "app", appName: app.name, host: updated[0]!.host });
   }
 
-  async setAppVisibility(name: string, visibility: Visibility, pinned: boolean) {
+  async setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience) {
     const updated = await this.db
       .update(schema.apps)
-      .set({ visibility, visibilityPinned: pinned })
+      .set({ visibility, visibilityPinned: pinned, ...(audience ? { audience } : {}) })
       .where(eq(schema.apps.name, name))
       .returning({ name: schema.apps.name, host: schema.apps.host });
     if (updated.length === 0) throw new Error(`应用 ${name} 不存在`);
@@ -505,7 +507,8 @@ function toApp(row: AppRow): AppRecord {
   return {
     name: row.name,
     ownerId: row.ownerId,
-    visibility: row.visibility as Visibility,
+    visibility: row.visibility as AppVisibility,
+    ...(row.audience ? { audience: row.audience as Audience } : {}),
     visibilityPinned: row.visibilityPinned || undefined,
     host: row.host,
     platform: row.platform as AppRecord["platform"],

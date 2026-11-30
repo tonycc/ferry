@@ -112,6 +112,26 @@ describe.each(storeCases("ferry_test_store"))("存储契约:$name", (c) => {
       expect(read?.visibilityPinned).toBe(true);
     });
 
+    it("指定范围的名单:原样读回;改回三档不传名单时保留;用旧数据保存部署信息时不会冲掉", async () => {
+      const store = storeCase.create();
+      await store.createApp(newApp());
+      const stale = (await store.getApp("ledger"))!;
+      const audience = { departments: [{ id: "dingtalk:sales", includeSub: true }], users: ["dingtalk:bob"] };
+      await store.setAppVisibility("ledger", "custom", true, audience);
+      expect((await store.getApp("ledger"))?.audience).toEqual(audience);
+
+      stale.liveVersion = "v1";
+      await store.saveApp(stale);
+      let read = await store.getApp("ledger");
+      expect(read?.visibility).toBe("custom");
+      expect(read?.audience).toEqual(audience);
+
+      await store.setAppVisibility("ledger", "self", true);
+      read = await store.getApp("ledger");
+      expect(read?.visibility).toBe("self");
+      expect(read?.audience).toEqual(audience);
+    });
+
     it("读出的是副本:改了不保存,存储里的数据不变", async () => {
       const store = storeCase.create();
       await store.createApp(newApp());

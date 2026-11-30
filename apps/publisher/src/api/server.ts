@@ -6,7 +6,7 @@ import { AUDIT_ACTIONS } from "../audit/store";
 import { HTTP_STATUS, UserError } from "../errors";
 import type { IdentityResolver } from "../identity";
 import { createMcpServer } from "../mcp/server";
-import type { PublisherService } from "../service";
+import { MAX_AUDIENCE_DEPARTMENTS, MAX_AUDIENCE_USERS, type PublisherService } from "../service";
 import type { CertificateManager } from "../setup/certificate-manager";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
@@ -21,7 +21,18 @@ import type { Organization } from "../org/service";
 const prepareBody = z.object({ name: z.string() });
 const publishBody = z.object({ name: z.string().min(1), version: z.string().min(1) });
 const disableBody = z.object({ reason: z.string().max(500).optional() });
-const visibilityBody = z.object({ visibility: visibilitySchema });
+const visibilityBody = z.object({
+  visibility: z.union([visibilitySchema, z.literal("custom")]),
+  /** visibility 为 custom 时的名单 */
+  audience: z
+    .object({
+      departments: z
+        .array(z.object({ id: z.string().max(200), includeSub: z.boolean() }))
+        .max(MAX_AUDIENCE_DEPARTMENTS, `最多选 ${MAX_AUDIENCE_DEPARTMENTS} 个部门`),
+      users: z.array(z.string().max(200)).max(MAX_AUDIENCE_USERS, `最多选 ${MAX_AUDIENCE_USERS} 个人`),
+    })
+    .optional(),
+});
 const secretBody = z.object({ name: z.string(), value: z.string() });
 const auditQuery = z.object({
   app: z.string().min(1).optional(),
@@ -144,12 +155,23 @@ export function buildServer(
     logs: await service.getLogs(await identity(req, "api"), req.params.name, logsQuery.parse(req.query).lines),
   }));
 
-  // 上级改下级应用的可见范围只能在网页上(登录 cookie);带个人令牌(agent)时和 MCP 一样只认本人的应用
-  app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req) =>
-    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility, {
-      allowManager: !req.headers.authorization,
-    }),
-  );
+  // 上级改下级应用的可见范围、设“指定范围”都只能在网页上(登录 cookie);
+  // 带个人令牌(agent)时和 MCP 一样只认本人的应用、只能设前三档
+  app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req) => {
+    const user = await identity(req, "api");
+    const { visibility, audience } = visibilityBody.parse(req.body);
+    const viaToken = !!req.headers.authorization;
+    if (viaToken && visibility === "custom") {
+      throw new UserError("forbidden", "“指定范围”只能由本人在 Ferry 控制台网页上设置");
+    }
+    return service.setVisibility(user, req.params.name, visibility, { allowManager: !viaToken, audience });
+  });
+
+  /** 控制台选“指定范围”时用:全部部门和在职人员(只有姓名和部门) */
+  app.get("/api/org/picker", async (req) => {
+    await identity(req, "console");
+    return service.audiencePicker();
+  });
 
   app.post<{ Params: { name: string } }>("/api/apps/:name/rollback", async (req, reply) => {
     const view = await service.rollback(await identity(req, "api"), req.params.name);

@@ -14,7 +14,8 @@ import { secretNameProblem } from "@ferry/manifest/secrets";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute } from "vue-router";
-import { api, type AppDetail, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
+import { api, type AppDetail, type AudienceInput, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
+import AudienceEditor from "../components/AudienceEditor.vue";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
 import StatusTag from "../components/StatusTag.vue";
@@ -31,6 +32,45 @@ const loading = ref(true);
 const refreshing = ref(false);
 const visibility = ref<Visibility>("self");
 const savingVisibility = ref(false);
+/** “指定范围”正在编辑的名单 */
+const audience = ref<AudienceInput>({ departments: [], users: [] });
+
+function savedAudience(detail?: AppDetail): AudienceInput {
+  return {
+    departments: (detail?.audience?.departments ?? []).map((d) => ({ id: d.id, includeSub: d.includeSub })),
+    // 已离职的人保存时会被拒绝,编辑时先去掉
+    users: (detail?.audience?.users ?? []).filter((u) => u.active).map((u) => u.id),
+  };
+}
+
+/** 选项卡片上的一句话说明(比 VISIBILITY_HINT 短,竖排时不换太多行) */
+const VISIBILITY_SHORT: Record<Visibility, string> = {
+  self: "只有负责人和他的上级",
+  department: "同部门和上级部门的同事",
+  company: "公司所有同事",
+  custom: "选中的部门和人员",
+};
+
+const audienceSummary = computed(() =>
+  [
+    ...(app.value?.audience?.departments ?? []).map((d) => (d.includeSub ? `${d.name}（含下级）` : d.name)),
+    ...(app.value?.audience?.users ?? []).map((u) => (u.active ? u.name : `${u.name}（已离职）`)),
+  ].join("、"),
+);
+
+const audienceEmpty = computed(() => audience.value.departments.length === 0 && audience.value.users.length === 0);
+/** 选的档或名单和当前生效的不同:显示保存按钮 */
+const visibilityDirty = computed(() => {
+  if (!app.value) return false;
+  if (visibility.value !== app.value.visibility) return true;
+  return visibility.value === "custom" && JSON.stringify(audience.value) !== JSON.stringify(savedAudience(app.value));
+});
+
+function resetVisibility() {
+  if (!app.value) return;
+  visibility.value = app.value.visibility;
+  audience.value = savedAudience(app.value);
+}
 const tab = ref<"releases" | "logs" | "secrets">(route.hash === "#secrets" ? "secrets" : "releases");
 const releaseLogs = ref<Record<string, string>>({});
 /** 真实日志正文(不含空提示或报错占位,防止复制/下载导出占位文字) */
@@ -139,8 +179,13 @@ async function load(manual = false) {
   try {
     const detail = await api.get<AppDetail>(`/api/apps/${encodeURIComponent(props.name)}`);
     if (disposed || seq !== appSeq) return;
+    // 正在编辑(还没保存)时不要用刷新的数据覆盖;是否在编辑要和刷新前的数据比
+    const editing = visibilityDirty.value;
     app.value = detail;
-    if (!savingVisibility.value) visibility.value = detail.visibility;
+    if (!savingVisibility.value && !editing) {
+      visibility.value = detail.visibility;
+      audience.value = savedAudience(detail);
+    }
     if (!detail.isOwner && tab.value !== "releases") tab.value = "releases";
   } catch (err) {
     if (disposed || seq !== appSeq) return;
@@ -212,21 +257,31 @@ async function deleteSecret(name: string) {
 }
 
 async function saveVisibility() {
-  if (savingVisibility.value || !app.value || visibility.value === app.value.visibility) return;
+  if (savingVisibility.value || !app.value || !visibilityDirty.value) return;
+  const custom = visibility.value === "custom";
+  if (custom && audienceEmpty.value) {
+    ElMessage.warning("“指定范围”至少要选一个部门或一个人");
+    return;
+  }
+  const scope = custom
+    ? `${audience.value.departments.length} 个部门、${audience.value.users.length} 位同事能打开（负责人本人和他的上级也能）`
+    : VISIBILITY_HINT[visibility.value];
   try {
-    await ElMessageBox.confirm(
-      `改为“${VISIBILITY[visibility.value]}”：${VISIBILITY_HINT[visibility.value]}。立即生效。`,
-      "修改谁能看",
-      { confirmButtonText: "确认修改", cancelButtonText: "取消" },
-    );
+    await ElMessageBox.confirm(`改为“${VISIBILITY[visibility.value]}”：${scope}。立即生效。`, "修改谁能看", {
+      confirmButtonText: "确认修改",
+      cancelButtonText: "取消",
+    });
   } catch {
-    visibility.value = app.value.visibility;
     return;
   }
   savingVisibility.value = true;
   try {
-    await api.post(`/api/apps/${encodeURIComponent(props.name)}/visibility`, { visibility: visibility.value });
+    await api.post(`/api/apps/${encodeURIComponent(props.name)}/visibility`, {
+      visibility: visibility.value,
+      ...(custom ? { audience: audience.value } : {}),
+    });
     ElMessage.success("可见范围已更新");
+    // 重新读一次;编辑中的值和保存的一样,读回来后就不再显示“保存”按钮
     await load();
   } catch (err) {
     ElMessage.error((err as Error).message);
@@ -549,29 +604,44 @@ onBeforeUnmount(() => {
               }}
             </p>
           </div>
-          <div v-if="visibility !== app.visibility" class="vis-actions">
-            <el-button @click="visibility = app.visibility">取消</el-button>
+          <div v-if="visibilityDirty" class="vis-actions">
+            <el-button @click="resetVisibility">取消</el-button>
             <el-button type="primary" :loading="savingVisibility" @click="saveVisibility">保存并立即生效</el-button>
           </div>
         </div>
-        <div class="vis-cards" role="radiogroup" aria-label="选择谁能访问应用">
-          <button
-            v-for="(_label, key) in VISIBILITY"
-            :key="key"
-            type="button"
-            role="radio"
-            :aria-checked="visibility === key"
-            class="vis-card"
-            :class="{ active: visibility === key }"
-            :disabled="savingVisibility"
-            @click="visibility = key"
-          >
-            <div class="vis-card-head">
-              <VisibilityChip :value="key" />
-              <span v-if="app.visibility === key" class="vis-current">当前生效</span>
+        <!-- 左边四个选项竖排,右边是选中那一项的说明;指定范围时右边是部门和人员选择 -->
+        <div class="vis-layout">
+          <div class="vis-options" role="radiogroup" aria-label="选择谁能访问应用">
+            <button
+              v-for="(_label, key) in VISIBILITY"
+              :key="key"
+              type="button"
+              role="radio"
+              :aria-checked="visibility === key"
+              :aria-label="`${VISIBILITY[key]}：${VISIBILITY_HINT[key]}`"
+              class="vis-card"
+              :class="{ active: visibility === key }"
+              :disabled="savingVisibility"
+              @click="visibility = key"
+            >
+              <div class="vis-card-head">
+                <VisibilityChip :value="key" />
+                <span v-if="app.visibility === key" class="vis-current">当前生效</span>
+              </div>
+              <p>{{ VISIBILITY_SHORT[key] }}</p>
+            </button>
+          </div>
+          <div class="vis-detail">
+            <AudienceEditor v-if="visibility === 'custom'" v-model="audience" :owner-id="app.ownerId" :disabled="savingVisibility" />
+            <div v-else class="vis-explain">
+              <VisibilityChip :value="visibility" />
+              <p>{{ VISIBILITY_HINT[visibility] }}。</p>
+              <p class="vis-sub">负责人本人和他的上级（部门负责人）不论选哪一项都能打开。</p>
+              <p v-if="app.visibility === 'custom' && app.audience" class="vis-sub">
+                现在生效的是指定范围：{{ audienceSummary }}。改成“{{ VISIBILITY[visibility] }}”后这份名单不再生效，但会保留，以后再选“指定范围”时自动填回。
+              </p>
             </div>
-            <p>{{ VISIBILITY_HINT[key] }}</p>
-          </button>
+          </div>
         </div>
       </div>
 
@@ -861,17 +931,32 @@ onBeforeUnmount(() => {
 /* ---- 卡片化可见范围 ---- */
 .vis-sub { margin: 4px 0 0; color: var(--color-text-muted); font-size: 12px; }
 .vis-actions { display: flex; gap: 8px; }
-.vis-cards {
+.vis-layout {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
+  grid-template-columns: 220px minmax(0, 1fr);
+  gap: 16px;
+  align-items: start;
 }
-@media (max-width: 768px) { .vis-cards { grid-template-columns: 1fr; } }
+@media (max-width: 900px) { .vis-layout { grid-template-columns: 1fr; } }
+.vis-options { display: flex; flex-direction: column; gap: 8px; }
+.vis-detail { min-width: 0; }
+.vis-explain {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 12px;
+  background: var(--color-bg-page);
+}
+.vis-explain p { margin: 0; color: var(--color-text-primary); font-size: 13px; line-height: 1.6; }
+.vis-explain p.vis-sub { color: var(--color-text-muted); font-size: 12px; }
 .vis-card {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 14px 16px;
+  gap: 6px;
+  padding: 10px 12px;
   border: 1px solid var(--color-border);
   border-radius: 12px;
   background: #fff;
