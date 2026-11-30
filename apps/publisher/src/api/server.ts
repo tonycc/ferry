@@ -6,7 +6,7 @@ import { AUDIT_ACTIONS } from "../audit/store";
 import { HTTP_STATUS, UserError } from "../errors";
 import type { IdentityResolver } from "../identity";
 import { createMcpServer } from "../mcp/server";
-import type { PublisherService } from "../service";
+import { MAX_AUDIENCE_DEPARTMENTS, MAX_AUDIENCE_USERS, type PublisherService } from "../service";
 import type { CertificateManager } from "../setup/certificate-manager";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
@@ -26,8 +26,10 @@ const visibilityBody = z.object({
   /** visibility 为 custom 时的名单 */
   audience: z
     .object({
-      departments: z.array(z.object({ id: z.string().max(200), includeSub: z.boolean() })).max(200),
-      users: z.array(z.string().max(200)).max(1000),
+      departments: z
+        .array(z.object({ id: z.string().max(200), includeSub: z.boolean() }))
+        .max(MAX_AUDIENCE_DEPARTMENTS, `最多选 ${MAX_AUDIENCE_DEPARTMENTS} 个部门`),
+      users: z.array(z.string().max(200)).max(MAX_AUDIENCE_USERS, `最多选 ${MAX_AUDIENCE_USERS} 个人`),
     })
     .optional(),
 });

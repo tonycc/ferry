@@ -294,6 +294,8 @@ export class MemoryStore implements Store {
         ...copy(app),
         host: current.host,
         visibility: current.visibilityPinned ? current.visibility : app.visibility,
+        // 名单只由 setAppVisibility 修改;发布流程写回的是较早读到的快照,不能用它覆盖(和 Postgres 实现一致)
+        audience: current.audience,
         visibilityPinned: current.visibilityPinned || app.visibilityPinned ? true : undefined,
         disabled: current.disabled,
       };

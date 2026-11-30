@@ -520,7 +520,7 @@ export class PublisherService {
       audience = await this.checkAudience(options.audience);
     }
     const from = app.visibility;
-    const audienceChanged = !!audience && JSON.stringify(audience) !== JSON.stringify(app.audience);
+    const audienceChanged = !!audience && audienceKey(audience) !== (app.audience ? audienceKey(app.audience) : "");
     app.visibility = visibility;
     app.visibilityPinned = true;
     if (audience) app.audience = audience;
@@ -1130,8 +1130,15 @@ function requireAdmin(user: User): void {
 }
 
 const VISIBILITY_TEXT: Record<AppVisibility, string> = { self: "仅自己", department: "本部门", company: "全公司", custom: "指定范围" };
-const MAX_AUDIENCE_DEPARTMENTS = 100;
-const MAX_AUDIENCE_USERS = 500;
+export const MAX_AUDIENCE_DEPARTMENTS = 100;
+export const MAX_AUDIENCE_USERS = 500;
+
+/** 名单的比较键:和对象里键的顺序、数组顺序无关(Postgres 的 jsonb 会重排键) */
+function audienceKey(audience: Audience): string {
+  const departments = audience.departments.map((d) => `${d.id}:${d.includeSub ? 1 : 0}`).sort();
+  const users = [...audience.users].sort();
+  return JSON.stringify([departments, users]);
+}
 
 async function filterAsync<T>(items: T[], keep: (item: T) => Promise<boolean>): Promise<T[]> {
   const flags = await Promise.all(items.map(keep));

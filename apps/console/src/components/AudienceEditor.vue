@@ -86,7 +86,10 @@ function toggleUser(id: string, on: boolean) {
   update({ users: on ? [...users, id] : users });
 }
 
-/** 勾“整个部门”:有下级时默认含下级部门;已单独勾的直属员工不再需要,一并去掉 */
+/**
+ * 勾“整个部门”:默认含下级部门(没有下级的部门也是,这样以后在它下面新建的部门也包括在内);
+ * 已单独勾的直属员工不再需要,一并去掉
+ */
 function toggleWhole(on: boolean) {
   const id = current.value;
   if (!id) return;
@@ -96,7 +99,7 @@ function toggleWhole(on: boolean) {
   }
   const direct = new Set(people.value.filter((u) => u.departmentIds.includes(id)).map((u) => u.id));
   update({
-    departments: [...model.value.departments, { id, includeSub: hasChildren(id) }],
+    departments: [...model.value.departments, { id, includeSub: true }],
     users: model.value.users.filter((u) => !direct.has(u)),
   });
 }
