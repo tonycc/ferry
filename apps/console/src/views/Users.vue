@@ -28,6 +28,29 @@ const PASSWORD: Record<AdminUser["password"], [string, "info" | "warning" | "suc
 const departmentName = computed(() => new Map(departments.value.map((d) => [d.id, d.name])));
 const namesOf = (u: AdminUser) => u.departmentIds.map((id) => departmentName.value.get(id) ?? id);
 
+/** 每个人担任负责人的部门(部门页设置;离职时自动去掉)。不同上级下有同名部门时带上上级部门,如“华东事业部 / 综合组” */
+const managedDepartments = computed(() => {
+  const nameCount = new Map<string, number>();
+  for (const d of departments.value) nameCount.set(d.name, (nameCount.get(d.name) ?? 0) + 1);
+  const label = (d: AdminDepartment) => {
+    const parent = d.parentId ? departmentName.value.get(d.parentId) : undefined;
+    return (nameCount.get(d.name) ?? 0) > 1 && parent ? `${parent} / ${d.name}` : d.name;
+  };
+  const result = new Map<string, string[]>();
+  for (const d of departments.value) {
+    for (const id of d.managerIds ?? []) result.set(id, [...(result.get(id) ?? []), label(d)]);
+  }
+  return result;
+});
+const managedOf = (u: AdminUser) => managedDepartments.value.get(u.id) ?? [];
+
+/** 角色:平台管理员、部门负责人可以兼任;两者都不是的在职人员是员工。已离职的人没有角色 */
+type Role = "admin" | "manager" | "staff";
+const ROLE_LABEL: Record<Role, string> = { admin: "平台管理员", manager: "部门负责人", staff: "员工" };
+const roleFilter = ref<Role | "">("");
+const hasRole = (u: AdminUser, role: Role) =>
+  role === "admin" ? u.isAdmin : role === "manager" ? managedOf(u).length > 0 : u.active && !u.isAdmin && managedOf(u).length === 0;
+
 interface TreeNode {
   value: string;
   label: string;
@@ -58,11 +81,12 @@ const shown = computed(() => {
   const q = filter.value.trim().toLowerCase();
   return users.value
     .filter((u) => status.value === "all" || (status.value === "active") === u.active)
+    .filter((u) => !roleFilter.value || hasRole(u, roleFilter.value))
     .filter((u) => !q || [u.name, u.mobile ?? "", u.jobNumber ?? "", ...namesOf(u)].some((t) => t.toLowerCase().includes(q)))
     .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "zh-CN"));
 });
 
-const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [status, filter]);
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [status, filter, roleFilter]);
 
 async function load(manual = false) {
   if (manual) refreshing.value = true;
@@ -288,6 +312,9 @@ onMounted(() => void load());
               placeholder="按姓名、手机号、工号或部门筛选"
               style="width: 280px"
             />
+            <el-select v-model="roleFilter" clearable placeholder="全部角色" style="width: 130px">
+              <el-option v-for="(label, key) in ROLE_LABEL" :key="key" :value="key" :label="label" />
+            </el-select>
           </div>
           <div class="filter-bar">
             <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
@@ -301,9 +328,6 @@ onMounted(() => void load());
                 <span class="person-avatar" :class="{ muted: !row.active }">{{ Array.from(row.name)[0] ?? "?" }}</span>
                 <div>
                   <span :class="{ muted: !row.active }" class="person-name">{{ row.name }}</span>
-                  <StatusTag v-if="row.isAdmin" type="primary" class="tag">
-                    {{ row.fixedAdmin ? "管理员(配置)" : "管理员" }}
-                  </StatusTag>
                   <StatusTag v-if="!row.active" type="info" class="tag">已离职</StatusTag>
                   <StatusTag v-if="row.id === me?.id" type="info" plain class="tag">我</StatusTag>
                 </div>
@@ -318,6 +342,24 @@ onMounted(() => void load());
           </el-table-column>
           <el-table-column label="部门" min-width="160">
             <template #default="{ row }">{{ namesOf(row).join("、") || "—" }}</template>
+          </el-table-column>
+          <el-table-column label="角色" min-width="170">
+            <template #default="{ row }">
+              <div class="role-cell">
+                <StatusTag
+                  v-if="row.isAdmin"
+                  type="primary"
+                  :title="row.fixedAdmin ? '在服务配置 ADMIN_USERS 里指定，控制台上不能取消' : '在控制台设为管理员'"
+                >
+                  {{ row.fixedAdmin ? "平台管理员(配置)" : "平台管理员" }}
+                </StatusTag>
+                <span v-if="managedOf(row).length" class="role-line">
+                  <StatusTag type="warning">部门负责人</StatusTag>
+                  <span class="status-note">{{ managedOf(row).join("、") }}</span>
+                </span>
+                <span v-if="!row.isAdmin && !managedOf(row).length" class="muted">{{ row.active ? "员工" : "—" }}</span>
+              </div>
+            </template>
           </el-table-column>
           <el-table-column label="登录密码" width="155">
             <template #default="{ row }">
@@ -444,6 +486,8 @@ onMounted(() => void load());
 .person-name.muted { font-weight: 400; color: var(--color-text-muted); }
 .mono { font-family: "SF Mono", Menlo, monospace; font-size: 12px; }
 .tag { margin-left: 6px; }
+.role-cell { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; }
+.role-line { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 
 .pw-modal-body { display: flex; flex-direction: column; gap: 14px; }
 .pw-display {
