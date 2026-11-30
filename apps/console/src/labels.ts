@@ -89,6 +89,7 @@ export function auditTone(action: AuditAction): TagType {
     case "app.rollback":
     case "app.unpublish":
     case "app.visibility":
+    case "app.transfer":
     case "secret.set":
     case "password.reset":
     case "password.change":
@@ -112,6 +113,8 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "app.disable": "停用",
   "app.enable": "恢复",
   "app.delete": "删除应用",
+  "app.transfer": "转交负责人",
+  "app.download": "下载代码",
   "token.create": "生成令牌",
   "token.revoke": "作废令牌",
   "password.reset": "生成初始密码",
@@ -173,6 +176,14 @@ export function auditDetail(e: AuditEvent): string {
       return String(d.name ?? "");
     case "app.disable":
       return d.reason ? `原因:${String(d.reason)}` : "";
+    case "app.transfer":
+      return (
+        `${String(d.fromName ?? d.from ?? "")} → ${String(d.toName ?? d.to ?? "")}` +
+        (d.byAdmin ? "(管理员转交)" : "") +
+        (d.reason ? `,原因:${String(d.reason)}` : "")
+      );
+    case "app.download":
+      return `版本 ${shortVersion(d.version)}${d.via === "agent" ? "(Agent)" : ""}`;
     case "token.create":
     case "token.revoke":
       return `令牌“${String(d.label ?? "")}”`;

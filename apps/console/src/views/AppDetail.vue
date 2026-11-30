@@ -8,16 +8,18 @@ import {
   Plus,
   Refresh,
   Search,
+  Switch,
   TopRight,
 } from "@element-plus/icons-vue";
 import { secretNameProblem } from "@ferry/manifest/secrets";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { useRoute } from "vue-router";
+import { useRoute, useRouter } from "vue-router";
 import { api, type AppDetail, type AudienceInput, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
 import AudienceEditor from "../components/AudienceEditor.vue";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
+import TransferDialog from "../components/TransferDialog.vue";
 import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
 import VisibilityChip from "../components/VisibilityChip.vue";
@@ -26,6 +28,7 @@ import { appStatus, relativeTime, STATE, time, VISIBILITY, VISIBILITY_HINT } fro
 
 const props = defineProps<{ name: string }>();
 const route = useRoute();
+const router = useRouter();
 
 const app = ref<AppDetail>();
 const loading = ref(true);
@@ -96,7 +99,8 @@ const replacing = ref(false);
 const savingSecret = ref(false);
 const secretDialog = ref(false);
 /** 正在进行的操作;下线要等容器停止,可能要十几秒 */
-const acting = ref<"rollback" | "unpublish">();
+const acting = ref<"rollback" | "unpublish" | "download">();
+const transferOpen = ref(false);
 
 /** 发布历史从新到旧,接口最多返回最近 50 条 */
 const releases = computed(() => app.value?.releases ?? []);
@@ -111,6 +115,13 @@ const running = computed(() => app.value?.releases.some((r) => !r.done) ?? false
 const isOwner = computed(() => app.value?.isOwner ?? false);
 const canRollback = computed(() => isOwner.value && !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished && !running.value);
 const canUnpublish = computed(() => isOwner.value && !!app.value && !app.value.unpublished && !running.value);
+/**
+ * 上线过才有代码可以下载(在线版本,已下线的应用是最后一次上线的版本)。
+ * releases 只有最近 50 条,所以先看应用状态;已下线但从没上线过时,点了由接口说明原因
+ */
+const canDownload = computed(
+  () => isOwner.value && !!app.value && (app.value.live || app.value.unpublished || releases.value.some((r) => r.state === "LIVE")),
+);
 const reachable = computed(() => !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished);
 
 // ---- 可视化发布流水线阶段(回滚只执行检查代码、构建部署、健康检查三步) ----
@@ -288,6 +299,40 @@ async function saveVisibility() {
   } finally {
     savingVisibility.value = false;
   }
+}
+
+/** 下载在线版本的代码包:接手别人的应用后,拿到代码才能让 Agent 继续改 */
+async function downloadCode() {
+  if (acting.value) return;
+  acting.value = "download";
+  try {
+    const res = await fetch(`/api/apps/${encodeURIComponent(props.name)}/archive`);
+    if (res.status === 401) {
+      location.href = `/login?next=${encodeURIComponent(location.pathname + location.search)}`;
+      return;
+    }
+    if (!res.ok) {
+      const data = (await res.json().catch(() => ({}))) as { message?: string };
+      throw new Error(data.message ?? `下载失败(${res.status})`);
+    }
+    const filename = /filename="([^"]+)"/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `${props.name}.zip`;
+    const url = URL.createObjectURL(await res.blob());
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+    ElMessage.success(`已开始下载 ${filename}`);
+  } catch (err) {
+    ElMessage.error((err as Error).message);
+  } finally {
+    acting.value = undefined;
+  }
+}
+
+/** 转交后自己不再是负责人,通常也看不到这个应用了,回到“我的应用” */
+function onTransferred() {
+  void router.replace("/apps");
 }
 
 async function rollback() {
@@ -528,6 +573,15 @@ onBeforeUnmount(() => {
               打开应用 <el-icon class="el-icon--right"><TopRight /></el-icon>
             </el-button>
             <template v-if="isOwner">
+              <el-button
+                v-if="canDownload"
+                :icon="Download"
+                :loading="acting === 'download'"
+                :disabled="!!acting"
+                title="下载在线版本的代码包（已下线的应用是最后一次上线的版本）"
+                @click="downloadCode"
+              >下载代码</el-button>
+              <el-button :icon="Switch" :disabled="running || !!acting" :title="running ? '有一次发布还在进行中，结束后才能转交' : '把应用交给另一位在职同事负责'" @click="transferOpen = true">转交负责人</el-button>
               <el-button :disabled="!canRollback || !!acting" :loading="acting === 'rollback'" @click="rollback">回到上一版本</el-button>
               <el-button :disabled="!canUnpublish || !!acting" :loading="acting === 'unpublish'" type="danger" plain @click="unpublish">
                 {{ acting === "unpublish" ? "正在下线…" : "下线应用" }}
@@ -696,6 +750,9 @@ onBeforeUnmount(() => {
                   <StatusTag v-if="row.live" type="success" plain class="live">线上版本</StatusTag>
                 </template>
               </el-table-column>
+              <el-table-column label="发布人" width="120" show-overflow-tooltip>
+                <template #default="{ row }">{{ row.initiatorName }}</template>
+              </el-table-column>
               <el-table-column label="用时" width="100">
                 <template #default="{ row }">{{ duration(row) }}</template>
               </el-table-column>
@@ -810,6 +867,15 @@ onBeforeUnmount(() => {
         <el-button type="primary" :loading="savingSecret" :disabled="!secretForm.name || !!secretNameError || !secretForm.value" @click="saveSecret">保存密钥</el-button>
       </template>
     </el-dialog>
+
+    <TransferDialog
+      v-if="app && isOwner"
+      v-model="transferOpen"
+      :app-name="app.name"
+      :visibility="app.visibility"
+      :disabled="app.disabled"
+      @done="onTransferred"
+    />
   </section>
 </template>
 

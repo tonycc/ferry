@@ -125,6 +125,10 @@ export interface ReleaseSummary {
   /** 结束时间;进行中为空 */
   finishedAt?: string;
   error?: { stage: ReleaseState; type: string; message: string; hint?: string };
+  /** 发起这次发布或回滚的人。转交过的应用里,较早的记录是前任负责人发起的 */
+  initiatorId: string;
+  /** 发起人姓名;已不在组织架构里时为 ID */
+  initiatorName: string;
 }
 
 /** 回滚时返回:发起的回滚发布单,以及从哪个版本回到哪个版本(用上线时间让用户分辨) */
@@ -160,6 +164,8 @@ export interface AdminAppView extends AppView {
   ownerId: string;
   /** 负责人姓名;已不在组织架构里时为 ownerId */
   ownerName: string;
+  /** 负责人在职;已离职的负责人的应用要由管理员转交 */
+  ownerActive: boolean;
   /** 负责人当前所属的部门 ID,来自组织架构 */
   departments: string[];
   /** 对应的部门名称;查不到名称的部门显示 ID */
@@ -169,6 +175,53 @@ export interface AdminAppView extends AppView {
   unpublishedAt?: string;
   disabledReason?: string;
 }
+
+/** 转交弹窗用:现负责人和可以转给的人 */
+export interface TransferCandidates {
+  owner: { id: string; name: string; active: boolean; departmentIds: string[]; departmentNames: string[] };
+  /** 应用在线(没有下线):转交时要检查新负责人的名额 */
+  online: boolean;
+  /** 每人最多几个在线的应用 */
+  maxAppsPerUser: number;
+  /** 在职的人,不含现负责人 */
+  candidates: { id: string; name: string; departmentIds: string[]; departmentNames: string[]; quotaFull: boolean }[];
+}
+
+/** 转交结果 */
+export interface TransferResult {
+  name: string;
+  ownerId: string;
+  ownerName: string;
+}
+
+/** 可以下载的代码包:在线版本,已下线的应用是最后一次上线的版本 */
+export interface ArchiveDownload {
+  name: string;
+  version: string;
+  /** 这个版本上线的时间和发起人 */
+  publishedAt: string;
+  publishedBy: string;
+  zip: Buffer;
+}
+
+/** 给 agent 的下载地址(download_app) */
+export interface PreparedDownload {
+  name: string;
+  version: string;
+  publishedAt: string;
+  publishedBy: string;
+  bytes: number;
+  /** 一次性下载地址:用 HTTP GET 下载 zip,用过或过期后失效 */
+  downloadUrl: string;
+  downloadExpiresAt: string;
+}
+
+/** 下载地址的有效期 */
+const DOWNLOAD_TTL_MS = 10 * 60_000;
+/** 同一个人同一个应用最多同时有几个没用过的下载地址;再签发时作废最早的 */
+const MAX_DOWNLOADS_PER_APP = 3;
+/** 内存里最多保留多少个没用过的下载地址;超出时作废最早的 */
+const MAX_DOWNLOADS = 1000;
 
 /** Ferry 地址对应的网页控制台地址。MCP 说明和密钥扫描提示都用它算,保证两处一致 */
 export function consoleUrlOf(publicUrl: string): string {
@@ -182,6 +235,13 @@ export class PublisherService {
   private readonly unpublishing = new Set<string>();
   /** 正在执行管理员删除的应用,防止两个管理员并发删除同一应用(负责人侧由数据库的停用标记拦截) */
   private readonly deleting = new Set<string>();
+  /** 正在转交的应用:和下线、管理员删除互斥,免得新负责人接手一个同时被下线或删除的应用 */
+  private readonly transferring = new Set<string>();
+  /**
+   * 给 agent 的一次性下载地址(令牌的哈希 → 下载谁的哪个应用)。只放在内存里:Ferry 是单实例,
+   * 地址十分钟就过期,重启后失效也只需要 agent 再调用一次 download_app
+   */
+  private readonly downloads = new Map<string, { appName: string; ownerId: string; expiresAt: number }>();
   private readonly audit: AuditLog;
 
   /**
@@ -488,7 +548,7 @@ export class PublisherService {
       port: latest?.port,
       healthcheck: latest?.healthcheck,
       database: latest?.database,
-      releases: releases.map((r) => ({
+      releases: await Promise.all(releases.map(async (r) => ({
         releaseId: r.id,
         kind: r.kind,
         state: r.state,
@@ -498,7 +558,9 @@ export class PublisherService {
         createdAt: r.createdAt.toISOString(),
         finishedAt: isTerminal(r.state) ? r.history.at(-1)?.at.toISOString() : undefined,
         error: r.error && { stage: r.error.stage, type: r.error.type, message: r.error.message, hint: r.error.hint },
-      })),
+        initiatorId: r.ownerId,
+        initiatorName: await this.nameOf(r.ownerId),
+      }))),
     };
   }
 
@@ -666,6 +728,7 @@ export class PublisherService {
   async unpublish(user: User, appName: string): Promise<AppView> {
     this.assertNotUnpublishing(appName);
     if (this.deleting.has(appName)) throw new UserError("conflict", `应用 ${appName} 正在被管理员删除`);
+    this.assertNotTransferring(appName);
     this.unpublishing.add(appName);
     try {
       // 原子地检查没有进行中的发布单并先标记下线(访问立即拒绝);上次下线中途出错时再调用会把剩下的做完,不再重复记审计
@@ -702,6 +765,7 @@ export class PublisherService {
           ...toAppView(app, this.appUrl(app.host)),
           ownerId: app.ownerId,
           ownerName: (await directory.nameOf(app.ownerId)) ?? app.ownerId,
+          ownerActive: await directory.isActive(app.ownerId),
           departments,
           departmentNames: await Promise.all(departments.map(async (id) => (await directory.departmentNameOf(id)) ?? id)),
           createdAt: app.createdAt.toISOString(),
@@ -742,6 +806,7 @@ export class PublisherService {
     requireAdmin(admin);
     this.assertNotUnpublishing(appName);
     if (this.deleting.has(appName)) throw new UserError("conflict", `应用 ${appName} 正在删除中,请勿重复操作`);
+    this.assertNotTransferring(appName);
     this.deleting.add(appName);
     try {
       const app = await this.store.getApp(appName);
@@ -803,6 +868,208 @@ export class PublisherService {
     } finally {
       this.deleting.delete(appName);
     }
+  }
+
+  // ---- 转交负责人 ----
+
+  /** 转交弹窗用的名单。负责人本人和管理员能看 */
+  async transferCandidates(user: User, appName: string): Promise<TransferCandidates> {
+    const app = await this.transferableApp(user, appName);
+    const { directory } = this.adapters;
+    const apps = await this.store.listApps();
+    const online = new Map<string, number>();
+    for (const a of apps) if (!a.unpublishedAt) online.set(a.ownerId, (online.get(a.ownerId) ?? 0) + 1);
+    const isOnline = !app.unpublishedAt;
+    const departmentNames = (ids: string[]) => Promise.all(ids.map(async (id) => (await directory.departmentNameOf(id)) ?? id));
+    const users = (await directory.listUsers()).filter((u) => u.active && u.id !== app.ownerId);
+    const ownerDepartments = await directory.departmentsOf(app.ownerId);
+    return {
+      owner: {
+        id: app.ownerId,
+        name: await this.nameOf(app.ownerId),
+        active: await directory.isActive(app.ownerId),
+        departmentIds: ownerDepartments,
+        departmentNames: await departmentNames(ownerDepartments),
+      },
+      online: isOnline,
+      maxAppsPerUser: this.config.maxAppsPerUser,
+      candidates: await Promise.all(
+        users.map(async (u) => ({
+          id: u.id,
+          name: u.name,
+          departmentIds: u.departmentIds,
+          departmentNames: await departmentNames(u.departmentIds),
+          quotaFull: isOnline && (online.get(u.id) ?? 0) >= this.config.maxAppsPerUser,
+        })),
+      ),
+    };
+  }
+
+  /**
+   * 把应用转交给另一位在职的同事,立即生效:之后只有新负责人能发布、回滚、下线、看日志、管密钥,
+   * “本部门可见”和上级也改按新负责人算。负责人本人(调岗、离职前交接)和管理员(负责人已离职)能转交;
+   * 不需要接收人确认。被停用的应用也能转交,仍是停用状态
+   */
+  async transferApp(user: User, appName: string, to: string, reason?: string): Promise<TransferResult> {
+    const app = await this.transferableApp(user, appName);
+    const byAdmin = app.ownerId !== user.id;
+    if (to === app.ownerId) throw new UserError("invalid_input", "接收人已经是这个应用的负责人");
+    const { directory } = this.adapters;
+    if (!(await directory.isActive(to))) throw new UserError("invalid_input", "只能转交给在职的同事");
+    const toName = await this.nameOf(to);
+
+    // 检查和占位之间没有 await:和下线、管理员删除在本进程里互斥(它们也检查 transferring)
+    this.assertNotUnpublishing(app.name);
+    if (this.deleting.has(app.name)) throw new UserError("conflict", `应用 ${app.name} 正在被管理员删除`);
+    this.assertNotTransferring(app.name);
+    this.transferring.add(app.name);
+    try {
+      return await this.commitTransfer(user, app, to, toName, byAdmin, reason);
+    } finally {
+      this.transferring.delete(app.name);
+    }
+  }
+
+  private assertNotTransferring(appName: string): void {
+    if (this.transferring.has(appName)) {
+      throw new UserError("conflict", `应用 ${appName} 正在转交给别人,请稍后再操作`);
+    }
+  }
+
+  private async commitTransfer(
+    user: User,
+    app: AppRecord,
+    to: string,
+    toName: string,
+    byAdmin: boolean,
+    reason: string | undefined,
+  ): Promise<TransferResult> {
+    const appName = app.name;
+    const { directory } = this.adapters;
+    const result = await this.store.transferApp(app.name, to, {
+      expectedOwnerId: app.ownerId,
+      maxActiveByOwner: this.config.maxAppsPerUser,
+    });
+    if (!result.ok) {
+      switch (result.reason) {
+        case "not_found":
+          throw new UserError("not_found", `应用 ${appName} 不存在`);
+        case "stale_owner":
+          throw new UserError("conflict", `应用 ${app.name} 的负责人刚刚变了,请刷新后再操作`);
+        case "same_owner":
+          throw new UserError("invalid_input", "接收人已经是这个应用的负责人");
+        case "in_progress":
+          throw new UserError("conflict", `应用 ${app.name} 有一次发布还在进行中,请等它结束后再转交`);
+        case "quota_exceeded":
+          throw new UserError(
+            "quota_exceeded",
+            `${toName} 在线的应用已达 ${this.config.maxAppsPerUser} 个上限,请他先下线不用的应用,再转交`,
+          );
+      }
+    }
+    const fromName = await this.nameOf(app.ownerId);
+    await this.audit.record(user.id, "app.transfer", app, {
+      from: app.ownerId,
+      to,
+      fromName,
+      toName,
+      ...(byAdmin ? { byAdmin } : {}),
+      ...(reason ? { reason } : {}),
+    });
+    const by = byAdmin ? `管理员 ${await this.nameOf(user.id)}` : fromName;
+    const why = reason ? `,原因: ${reason}` : "";
+    const { notifier } = this.adapters;
+    await notifier
+      .notify(to, `${by}把应用 ${app.name} 转交给了你,你现在是它的负责人${why}。修改前先让 Agent 用 download_app 下载在线版本的代码`)
+      .catch((err) => console.error(`通知应用 ${app.name} 的新负责人时出错`, err));
+    if (byAdmin && (await directory.isActive(app.ownerId))) {
+      await notifier
+        .notify(app.ownerId, `${by}把你负责的应用 ${app.name} 转交给了 ${toName}${why}`)
+        .catch((err) => console.error(`通知应用 ${app.name} 的原负责人时出错`, err));
+    }
+    return { name: app.name, ownerId: to, ownerName: toName };
+  }
+
+  /** 负责人本人或管理员能转交;上级只能看,别人当作不存在 */
+  private async transferableApp(user: User, appName: string): Promise<AppRecord> {
+    const app = await this.store.getApp(appName);
+    if (app && (app.ownerId === user.id || user.isAdmin)) return app;
+    if (app && (await this.adapters.directory.isManagerOf(user.id, app.ownerId))) {
+      throw new UserError("forbidden", "只有负责人本人和平台管理员能转交应用");
+    }
+    throw new UserError("not_found", `应用 ${appName} 不存在`);
+  }
+
+  // ---- 下载代码包:只有负责人能下载(接手的人拿到代码才能继续改) ----
+
+  /** 控制台下载:在线版本的代码包 */
+  async downloadArchive(user: User, appName: string): Promise<ArchiveDownload> {
+    const app = await this.ownApp(user, appName);
+    const download = await this.archiveOf(app);
+    await this.audit.record(user.id, "app.download", app, { version: download.version, via: "console" });
+    return download;
+  }
+
+  /** agent 下载:签发一次性下载地址 */
+  async prepareDownload(user: User, appName: string): Promise<PreparedDownload> {
+    const app = await this.ownApp(user, appName);
+    const download = await this.archiveOf(app);
+    const now = Date.now();
+    for (const [hash, ticket] of this.downloads) if (ticket.expiresAt <= now) this.downloads.delete(hash);
+    // Map 按插入顺序遍历,先遇到的是最早签发的
+    const mine = [...this.downloads].filter(([, t]) => t.appName === app.name && t.ownerId === user.id);
+    for (const [hash] of mine.slice(0, Math.max(0, mine.length - (MAX_DOWNLOADS_PER_APP - 1)))) this.downloads.delete(hash);
+    for (const hash of this.downloads.keys()) {
+      if (this.downloads.size < MAX_DOWNLOADS) break;
+      this.downloads.delete(hash);
+    }
+    const token = randomBytes(32).toString("hex");
+    const expiresAt = now + DOWNLOAD_TTL_MS;
+    this.downloads.set(hashToken(token), { appName: app.name, ownerId: user.id, expiresAt });
+    return {
+      name: app.name,
+      version: download.version,
+      publishedAt: download.publishedAt,
+      publishedBy: download.publishedBy,
+      bytes: download.zip.length,
+      downloadUrl: `${this.config.agentUrl ?? this.config.publicUrl}/downloads/${token}`,
+      downloadExpiresAt: new Date(expiresAt).toISOString(),
+    };
+  }
+
+  /** 用一次性下载地址取代码包。地址里的令牌就是凭据;用过、过期,或应用已经转交给别人,都不能再用 */
+  async receiveDownload(token: string): Promise<ArchiveDownload> {
+    const hash = hashToken(token);
+    const ticket = this.downloads.get(hash);
+    this.downloads.delete(hash);
+    if (!ticket || ticket.expiresAt <= Date.now()) {
+      throw new UserError("not_found", "下载地址无效或已过期,请重新调用 download_app");
+    }
+    const app = await this.store.getApp(ticket.appName);
+    if (!app || app.ownerId !== ticket.ownerId) throw new UserError("not_found", `应用 ${ticket.appName} 不存在`);
+    const download = await this.archiveOf(app);
+    await this.audit.record(ticket.ownerId, "app.download", app, { version: download.version, via: "agent" });
+    return download;
+  }
+
+  /** 在线版本的代码包;已下线的应用取最后一次上线的版本 */
+  private async archiveOf(app: AppRecord): Promise<ArchiveDownload> {
+    const live = (await this.store.listReleaseSummaries(app.name)).filter((r) => r.state === "LIVE");
+    const release = (app.liveVersion && live.find((r) => r.version === app.liveVersion)) || live[0];
+    if (!release) throw new UserError("not_found", `应用 ${app.name} 还没有上线过,没有可以下载的代码`);
+    const zip = await this.adapters.archives.read(app.name, release.version);
+    if (!zip) throw new UserError("not_found", `应用 ${app.name} 上线版本的代码包已被清理,没有可以下载的代码`);
+    return {
+      name: app.name,
+      version: release.version,
+      publishedAt: release.createdAt.toISOString(),
+      publishedBy: await this.nameOf(release.ownerId),
+      zip,
+    };
+  }
+
+  private async nameOf(userId: string): Promise<string> {
+    return (await this.adapters.directory.nameOf(userId)) ?? userId;
   }
 
   /** 审计日志,从新到旧分页。可以按应用名、操作人、操作类型筛选 */

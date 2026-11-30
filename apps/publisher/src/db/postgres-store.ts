@@ -17,6 +17,7 @@ import type {
   StartReleaseResult,
   Store,
   StoreMutation,
+  TransferAppResult,
   UploadTicket,
 } from "../workflow/store";
 import * as schema from "./schema";
@@ -197,6 +198,42 @@ export class PostgresStore implements Store {
     if (result.ok && !result.alreadyDone) {
       this.emit({ kind: "app", appName, host: result.app.host });
     }
+    return result;
+  }
+
+  async transferApp(
+    appName: string,
+    toOwnerId: string,
+    options: { expectedOwnerId: string; maxActiveByOwner: number },
+  ): Promise<TransferAppResult> {
+    const result = await this.db.transaction(async (tx): Promise<TransferAppResult> => {
+      // 和 prepareAppSlot、startRelease 同样的顺序:先负责人(这里是新负责人,名额按他算),再应用
+      await lockKey(tx, LOCK_NS_OWNER, toOwnerId);
+      await lockKey(tx, LOCK_NS_APP, appName);
+      const [appRow] = await tx.select().from(schema.apps).where(eq(schema.apps.name, appName)).for("update");
+      if (!appRow) return { ok: false, reason: "not_found" };
+      const app = toApp(appRow);
+      if (app.ownerId !== options.expectedOwnerId) return { ok: false, reason: "stale_owner" };
+      if (app.ownerId === toOwnerId) return { ok: false, reason: "same_owner" };
+      const [unfinished] = await tx
+        .select({ id: schema.releases.id })
+        .from(schema.releases)
+        .where(and(eq(schema.releases.appName, appName), notInArray(schema.releases.state, [...TERMINAL_STATES])))
+        .limit(1);
+      if (unfinished) return { ok: false, reason: "in_progress" };
+      if (app.unpublishedAt === undefined) {
+        const [{ active } = { active: 0 }] = await tx
+          .select({ active: count() })
+          .from(schema.apps)
+          .where(and(eq(schema.apps.ownerId, toOwnerId), isNull(schema.apps.unpublishedAt)));
+        if (active >= options.maxActiveByOwner) return { ok: false, reason: "quota_exceeded" };
+      }
+      await tx.update(schema.apps).set({ ownerId: toOwnerId }).where(eq(schema.apps.name, appName));
+      await tx.delete(schema.uploads).where(and(eq(schema.uploads.appName, appName), isNull(schema.uploads.receivedAt)));
+      app.ownerId = toOwnerId;
+      return { ok: true, app };
+    });
+    if (result.ok) this.emit({ kind: "app", appName, host: result.app.host });
     return result;
   }
 

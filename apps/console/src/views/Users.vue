@@ -2,7 +2,8 @@
 import { CopyDocument, Key, Plus, Refresh, Search } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
-import { api, ApiError, type AdminDepartment, type AdminOrg, type AdminUser } from "../api";
+import { useRouter } from "vue-router";
+import { api, ApiError, type AdminAppView, type AdminDepartment, type AdminOrg, type AdminUser } from "../api";
 import { copyText } from "../clipboard";
 import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
@@ -145,16 +146,41 @@ async function reset(user: AdminUser) {
   });
 }
 
+const router = useRouter();
+
 async function deactivate(user: AdminUser) {
   const managed = departments.value.filter((d) => d.managerIds?.includes(user.id)).map((d) => d.name);
-  const ok = await confirm(
+  // 他负责的应用:离职后照常运行,但没人能再发布、回滚、改密钥,提示先转交
+  let owned: AdminAppView[] = [];
+  try {
+    owned = (await api.get<AdminAppView[]>("/api/admin/apps")).filter((a) => a.ownerId === user.id);
+  } catch {
+    // 读不到应用列表不影响标记离职,只是少了提示
+  }
+  const base =
     `把 ${user.name} 标记为离职：立即不能登录，已经登录的地方都会退出，个人令牌和密码作废${user.isAdmin ? "，管理员身份取消" : ""}` +
-      `${managed.length ? `，不再担任 ${managed.join("、")} 的负责人（需要的话请在“部门”页另设负责人）` : ""}。\n\n` +
-      "他负责的应用照常运行、同事照常访问；不再需要的应用请在“管理全部应用”里停用或删除。以后可以恢复在职。",
-    "标记离职",
-    "标记离职",
-  );
-  if (ok) await run(user, () => api.post(userPath(user, "/deactivate")), `${user.name} 已标记为离职`);
+    `${managed.length ? `，不再担任 ${managed.join("、")} 的负责人（需要的话请在“部门”页另设负责人）` : ""}。\n\n`;
+  if (owned.length === 0) {
+    const ok = await confirm(base + "以后可以恢复在职。", "标记离职", "标记离职");
+    if (ok) await run(user, () => api.post(userPath(user, "/deactivate")), `${user.name} 已标记为离职`);
+    return;
+  }
+  const names = owned.slice(0, 5).map((a) => a.name).join("、") + (owned.length > 5 ? ` 等` : "");
+  let action: "confirm" | "cancel" | "close";
+  try {
+    await ElMessageBox.confirm(
+      base +
+        `他负责 ${owned.length} 个应用（${names}）。离职后应用照常运行、同事照常访问，但没人能再发布、回滚或改密钥。` +
+        "建议先转交给接手的同事，也可以离职后在“管理全部应用”里转交。以后可以恢复在职。",
+      "标记离职",
+      { confirmButtonText: "标记离职", cancelButtonText: "先去转交", distinguishCancelAndClose: true, type: "warning" },
+    );
+    action = "confirm";
+  } catch (reason) {
+    action = reason === "cancel" ? "cancel" : "close";
+  }
+  if (action === "cancel") void router.push({ path: "/admin", query: { owner: user.id } });
+  if (action === "confirm") await run(user, () => api.post(userPath(user, "/deactivate")), `${user.name} 已标记为离职`);
 }
 
 async function reactivate(user: AdminUser) {

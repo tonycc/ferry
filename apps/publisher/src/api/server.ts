@@ -1,12 +1,12 @@
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import Fastify, { type FastifyInstance } from "fastify";
+import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { visibilitySchema } from "@ferry/manifest";
 import { z } from "zod";
 import { AUDIT_ACTIONS } from "../audit/store";
 import { HTTP_STATUS, UserError } from "../errors";
 import type { IdentityResolver } from "../identity";
 import { createMcpServer } from "../mcp/server";
-import { MAX_AUDIENCE_DEPARTMENTS, MAX_AUDIENCE_USERS, type PublisherService } from "../service";
+import { MAX_AUDIENCE_DEPARTMENTS, MAX_AUDIENCE_USERS, type ArchiveDownload, type PublisherService } from "../service";
 import type { CertificateManager } from "../setup/certificate-manager";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
@@ -34,6 +34,7 @@ const visibilityBody = z.object({
     .optional(),
 });
 const secretBody = z.object({ name: z.string(), value: z.string() });
+const transferBody = z.object({ to: z.string().min(1).max(200), reason: z.string().max(500).optional() });
 const auditQuery = z.object({
   app: z.string().min(1).optional(),
   actor: z.string().min(1).optional(),
@@ -198,6 +199,28 @@ export function buildServer(
     service.deleteSecret(await identity(req, "console"), req.params.name, req.params.secret),
   );
 
+  // ---- 转交负责人和下载代码:只认浏览器登录,个人令牌(agent)调不了;agent 下载代码用 MCP 的 download_app ----
+
+  app.get<{ Params: { name: string } }>("/api/apps/:name/transfer", async (req) =>
+    service.transferCandidates(await identity(req, "console"), req.params.name),
+  );
+
+  // 负责人本人和管理员共用一个接口,服务里按身份区分(管理员转交时记 byAdmin,可以填原因)
+  app.post<{ Params: { name: string } }>("/api/apps/:name/transfer", async (req) => {
+    const user = await identity(req, "console");
+    const { to, reason } = transferBody.parse(req.body);
+    return service.transferApp(user, req.params.name, to, reason?.trim() || undefined);
+  });
+
+  app.get<{ Params: { name: string } }>("/api/apps/:name/archive", async (req, reply) =>
+    sendArchive(reply, await service.downloadArchive(await identity(req, "console"), req.params.name)),
+  );
+
+  // 一次性下载地址(download_app 签发):不看身份请求头,地址里的令牌就是凭据
+  app.get<{ Params: { token: string } }>("/downloads/:token", async (req, reply) =>
+    sendArchive(reply, await service.receiveDownload(req.params.token)),
+  );
+
   app.post("/api/releases", async (req, reply) => {
     const view = await service.publish(await identity(req, "api"), publishBody.parse(req.body));
     return reply.status(202).send(view);
@@ -275,6 +298,15 @@ export function buildServer(
   });
 
   return app;
+}
+
+function sendArchive(reply: FastifyReply, download: ArchiveDownload) {
+  return reply
+    .header("content-type", "application/zip")
+    .header("content-disposition", `attachment; filename="${download.name}-${download.version.slice(0, 8)}.zip"`)
+    .header("cache-control", "no-store")
+    .header("x-ferry-version", download.version)
+    .send(download.zip);
 }
 
 /** 日志里的地址:去掉查询串里的交接令牌 */

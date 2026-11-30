@@ -65,7 +65,7 @@ describe("agent 接入", () => {
   it("agent 能列出模板并取到模板文件,不含依赖目录,不能越出模板目录", async () => {
     const { rpc, tool } = setup();
     const names = (await rpc("tools/list")).tools.map((t: { name: string }) => t.name);
-    expect(names).toEqual(expect.arrayContaining(["list_templates", "get_template", "prepare_app", "publish_app"]));
+    expect(names).toEqual(expect.arrayContaining(["list_templates", "get_template", "prepare_app", "publish_app", "download_app"]));
 
     const templates = (await tool("list_templates")).json();
     expect(templates).toContainEqual({ name: "node-postgres", description: expect.stringContaining("PostgreSQL") });
