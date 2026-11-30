@@ -144,8 +144,11 @@ export function buildServer(
     logs: await service.getLogs(await identity(req, "api"), req.params.name, logsQuery.parse(req.query).lines),
   }));
 
+  // 上级改下级应用的可见范围只能在网页上(登录 cookie);带个人令牌(agent)时和 MCP 一样只认本人的应用
   app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req) =>
-    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility, { allowManager: true }),
+    service.setVisibility(await identity(req, "api"), req.params.name, visibilityBody.parse(req.body).visibility, {
+      allowManager: !req.headers.authorization,
+    }),
   );
 
   app.post<{ Params: { name: string } }>("/api/apps/:name/rollback", async (req, reply) => {

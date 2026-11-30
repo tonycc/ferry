@@ -2,7 +2,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
-import type { Organization } from "../org/service";
+import { MAX_MANAGERS, type Organization } from "../org/service";
 import { UserError } from "../errors";
 import { readCookies, requireSameOrigin, SESSION_COOKIE, sessionUserFrom, type IdentityResolver } from "../identity";
 import { LOGIN_PAGE } from "./pages";
@@ -21,7 +21,7 @@ const personBody = z.object({
 });
 const newPersonBody = personBody.extend({ isAdmin: z.boolean().optional() });
 const adminBody = z.object({ isAdmin: z.boolean() });
-const managersBody = z.object({ managerIds: z.array(z.string().max(200)).max(50) });
+const managersBody = z.object({ managerIds: z.array(z.string().max(200)).max(MAX_MANAGERS, `一个部门最多 ${MAX_MANAGERS} 个负责人`) });
 
 export interface AuthRouteOptions {
   allowedOrigins: ReadonlySet<string>;

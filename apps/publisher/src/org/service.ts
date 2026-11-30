@@ -47,7 +47,7 @@ export interface OrganizationOptions {
 
 const MAX_NAME = 40;
 const MAX_JOB_NUMBER = 32;
-const MAX_MANAGERS = 10;
+export const MAX_MANAGERS = 10;
 
 export class Organization {
   private readonly newId: (kind: "user" | "department") => string;

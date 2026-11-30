@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ArrowRight, CopyDocument, Grid, Key, List, Refresh, Search, TopRight, User } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
-import { computed, onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { useRouter } from "vue-router";
 import { api, type MyAppView } from "../api";
 import { copyText } from "../clipboard";
@@ -18,6 +18,10 @@ const apps = ref<MyAppView[]>([]);
 /** 有下级员工的应用时(自己是部门负责人)按负责人筛选:全部 / 我负责的 / 下级的 */
 const scope = ref<"all" | "mine" | "team">("all");
 const hasTeam = computed(() => apps.value.some((a) => !a.isOwner));
+// 不再有下级的应用时(比如不再是部门负责人)筛选器会隐藏,这时回到“全部”,免得列表空着又没法重置
+watch(hasTeam, (has) => {
+  if (!has) scope.value = "all";
+});
 const loading = ref(true);
 const refreshing = ref(false);
 /** 点统计卡片只看这一种状态的应用,再点一次取消 */
