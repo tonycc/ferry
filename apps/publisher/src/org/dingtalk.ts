@@ -57,6 +57,8 @@ export interface MergeReport {
   /** 已经对应上钉钉、这次姓名、手机号、工号、部门或名称、上级有变化的 */
   updatedUsers: string[];
   updatedDepartments: string[];
+  /** 第一次按手机号对应上、但姓名和钉钉里不一样的人(“旧名 → 新名”):手机号录错会对应到别人身上,请管理员核对 */
+  renamedLinks: { id: string; from: string; to: string }[];
   /** 这次标记离职、恢复在职的人 */
   departed: string[];
   returned: string[];
@@ -95,6 +97,7 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     linkedDepartments: [],
     updatedUsers: [],
     updatedDepartments: [],
+    renamedLinks: [],
     departed: [],
     returned: [],
     returnDeferred: [],
@@ -106,6 +109,9 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     loginConflicts: [],
   };
   const takenIds = new Set([...org.departments.map((d) => d.id), ...org.users.map((u) => u.id)]);
+  // 已对应过钉钉的行改前的样子:最后(账号冲突处理完)再比较,得出哪些真的变了
+  const departmentBefore = new Map(org.departments.flatMap((d) => (d.dingtalkId ? [[d, departmentKey(d)] as const] : [])));
+  const userBefore = new Map(org.users.flatMap((u) => (u.dingtalkId && u.active ? [[u, personKey(u)] as const] : [])));
 
   // ---- 部门:从最上级开始逐层对应,保证上级先有 Ferry 的 ID ----
   const dtToFerry = new Map<string, string>();
@@ -124,7 +130,6 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
       const parent = dtToFerry.get(dt.parentId);
       department = org.departments.find((d) => !d.dingtalkId && !claimed.has(d) && d.parentId === parent && d.name === dt.name);
     }
-    const before = department?.dingtalkId ? `${department.name}\n${department.parentId}` : undefined;
     if (department) {
       if (!department.dingtalkId) report.linkedDepartments.push(department.id);
     } else {
@@ -137,7 +142,6 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     department.parentId = dt.parentId === null ? null : dtToFerry.get(dt.parentId)!;
     department.dingtalkId = dt.id;
     dtToFerry.set(dt.id, department.id);
-    if (before !== undefined && before !== `${department.name}\n${department.parentId}`) report.updatedDepartments.push(department.id);
   }
   // 钉钉里删掉的部门先记下,等人员处理完再看还有没有人在用
   const removing = new Set(org.departments.filter((d) => d.dingtalkId && !claimed.has(d)).map((d) => d.id));
@@ -153,7 +157,10 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
       // 控制台建的人按手机号对应;在职的优先(离职后又回来的人才会对应到离职的那条)
       const candidates = org.users.filter((u) => !u.dingtalkId && !seen.has(u) && u.mobile && normalizeMobile(u.mobile) === mobile);
       user = candidates.find((u) => u.active) ?? candidates[0];
-      if (user) report.linkedUsers.push(user.id);
+      if (user) {
+        report.linkedUsers.push(user.id);
+        if (user.name !== dt.name) report.renamedLinks.push({ id: user.id, from: user.name, to: dt.name });
+      }
     }
     if (!user) {
       user = { id: uniqueId(`dingtalk:u-${dt.id}`, takenIds), name: dt.name, active: true, departmentIds: [] };
@@ -168,13 +175,12 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
       }
     }
     seen.add(user);
-    const before = user.dingtalkId && !report.returned.includes(user.id) ? personKey(user) : undefined;
     user.dingtalkId = dt.id;
     user.name = dt.name;
     setField(user, "mobile", mobile);
     setField(user, "jobNumber", dt.jobNumber?.trim() || undefined);
-    user.departmentIds = [...new Set(dt.departmentIds.map((id) => dtToFerry.get(id)!))];
-    if (before !== undefined && before !== personKey(user)) report.updatedUsers.push(user.id);
+    // 排好序:钉钉返回的部门顺序不保证稳定,不排序会每次都算作有变化
+    user.departmentIds = [...new Set(dt.departmentIds.map((id) => dtToFerry.get(id)!))].sort();
   }
 
   for (const user of org.users) {
@@ -223,13 +229,20 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
   const removed = new Set(report.removedDepartments);
   org.departments = org.departments.filter((d) => !removed.has(d.id));
 
-  // ---- 登录账号重复:控制台建的人和已有的人优先,钉钉这边重复的那个字段这次不写 ----
-  const owners = new Map<string, OrgUser>();
+  // ---- 登录账号重复:同步前就用着这个手机号或工号的在职人员留着它,其余的按 ID 顺序先到先得;
+  // 没拿到的钉钉人员这个字段这次不写。每次结果一样,不会两个人轮流拿到 ----
   const active = org.users.filter((u) => u.active);
-  const order = [...active.filter((u) => !seen.has(u)), ...active.filter((u) => seen.has(u))];
-  for (const user of order) {
+  const previousOwner = new Map<string, string>();
+  for (const u of current.users) if (u.active) for (const key of loginKeys(u)) if (!previousOwner.has(key)) previousOwner.set(key, u.id);
+  const owners = new Map<string, OrgUser>();
+  for (const user of active) {
+    for (const key of loginKeys(user)) if (previousOwner.get(key) === user.id) owners.set(key, user);
+  }
+  for (const user of [...active].sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))) {
     for (const key of loginKeys(user)) {
-      if (!owners.has(key)) {
+      const owner = owners.get(key);
+      if (owner === user) continue;
+      if (!owner) {
         owners.set(key, user);
         continue;
       }
@@ -237,6 +250,10 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
       if (!report.loginConflicts.includes(user.id)) report.loginConflicts.push(user.id);
     }
   }
+
+  // 账号冲突处理完再比较:冲突时去掉的字段不会每次都算作“有变化”
+  for (const [d, key] of departmentBefore) if (claimed.has(d) && departmentKey(d) !== key) report.updatedDepartments.push(d.id);
+  for (const [u, key] of userBefore) if (seen.has(u) && u.active && personKey(u) !== key) report.updatedUsers.push(u.id);
 
   // ---- 兜底检查:数据源出问题时整份不应用,保留现有数据 ----
   const before = current.users.filter((u) => u.active).length;
@@ -303,7 +320,11 @@ function uniqueId(base: string, taken: Set<string>): string {
 }
 
 function personKey(u: OrgUser): string {
-  return JSON.stringify([u.name, u.mobile ?? "", u.jobNumber ?? "", u.departmentIds]);
+  return JSON.stringify([u.name, u.mobile ?? "", u.jobNumber ?? "", [...u.departmentIds].sort()]);
+}
+
+function departmentKey(d: OrgDepartment): string {
+  return JSON.stringify([d.name, d.parentId]);
 }
 
 /** 这次同步有没有改动任何东西(没有改动时不记审计日志) */

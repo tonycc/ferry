@@ -389,6 +389,9 @@ export class Organization {
         departed: list(report.departed),
         returned: list(report.returned),
         linkedUsers: report.linkedUsers.length,
+        ...(report.renamedLinks.length
+          ? { renamedLinks: report.renamedLinks.slice(0, MAX_AUDIT_NAMES).map((r) => `${r.from} → ${r.to}`) }
+          : {}),
         updatedUsers: report.updatedUsers.length,
         createdDepartments: report.createdDepartments.length,
         linkedDepartments: report.linkedDepartments.length,

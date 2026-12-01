@@ -217,6 +217,7 @@ export function auditDetail(e: AuditEvent): string {
         names("departed", "离职"),
         names("returned", "恢复在职"),
         count("linkedUsers", "对应上控制台建的人"),
+        names("renamedLinks", "按手机号对应、姓名不同(请核对)"),
         count("updatedUsers", "资料变化"),
         count("createdDepartments", "新部门"),
         count("updatedDepartments", "部门调整"),

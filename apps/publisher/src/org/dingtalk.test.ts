@@ -109,6 +109,18 @@ describe("mergeContacts:第一次同步(接管控制台建的数据)", () => {
 describe("mergeContacts:之后的同步", () => {
   const synced = () => merged(trialOrg(), contacts()).snapshot;
 
+  it("钉钉返回的部门顺序变了不算变化", () => {
+    const base = merged(trialOrg(), contacts({ users: [...contacts().users.slice(0, 4), { id: "z", name: "Z", mobile: "13800000011", departmentIds: ["3", "4"] }] })).snapshot;
+    const c = contacts();
+    c.users = [...c.users.slice(0, 4), { id: "z", name: "Z", mobile: "13800000011", departmentIds: ["4", "3"] }];
+    expect(merged(base, c).report.updatedUsers).toEqual([]);
+  });
+
+  it("第一次按手机号对应上、姓名不同的人列出来请管理员核对", () => {
+    const { report } = merged(trialOrg(), contacts());
+    expect(report.renamedLinks).toEqual([{ id: "local:u-alice", from: "Alice", to: "Alice 王" }]);
+  });
+
   it("没有变化时报告为空", () => {
     const { report } = merged(synced(), contacts());
     expect(report.joined.length + report.updatedUsers.length + report.departed.length + report.linkedUsers.length).toBe(0);
@@ -306,6 +318,19 @@ describe.each(storeCases("ferry_test_dingtalk"))("Organization 和钉钉同步:$
     const back = await organization.syncContacts(contacts());
     expect(back.status === "applied" && back.report.returnDeferred).toEqual(["local:u-bob"]);
     expect(await directory.isActive("local:u-bob")).toBe(false);
+  });
+
+  it("账号冲突时:每次都是同一个人留着这个工号,没有变化时不重复记审计", async () => {
+    const { organization, auditStore, directory } = await setup();
+    const c = contacts();
+    // 两个钉钉人员工号相同(钉钉不保证工号唯一)
+    c.users.push({ id: "dup01", name: "Dup", mobile: "13800000012", jobNumber: "A001", departmentIds: ["3"] });
+    const first = await organization.syncContacts(c);
+    const second = await organization.syncContacts(c);
+    expect(first.status === "applied" && first.report.loginConflicts).toEqual(["local:u-alice"]);
+    expect(second.status === "applied" && second.report.loginConflicts).toEqual(["local:u-alice"]);
+    expect(await directory.findLogin("A001")).toBe("dingtalk:u-dup01");
+    expect((await auditStore.list({ limit: 10 })).filter((e) => e.action === "org.sync")).toHaveLength(1);
   });
 
   it("数据有问题时什么都不写", async () => {
