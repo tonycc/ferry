@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { CopyDocument, Refresh, Search, Switch, TopRight } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
-import { computed, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
 import { api, ApiError, type AdminAppView, type Visibility } from "../api";
 import { copyText } from "../clipboard";
@@ -31,6 +31,17 @@ const ownerFilterName = computed(() => apps.value.find((a) => a.ownerId === owne
 /** 正在转交的应用 */
 const transferring = ref<AdminAppView>();
 const transferOpen = ref(false);
+
+/**
+ * “操作”列只在宽屏上固定在右侧:窄屏(手机、平板竖屏)上它会盖住大半张表,
+ * 这时跟着表格一起横向滚动。1200px 约等于侧边栏加上一屏放得下全部列
+ */
+const WIDE = "(min-width: 1200px)";
+const wideQuery = typeof window !== "undefined" ? window.matchMedia(WIDE) : undefined;
+const wide = ref(wideQuery?.matches ?? true);
+const onWideChange = (e: MediaQueryListEvent) => (wide.value = e.matches);
+wideQuery?.addEventListener("change", onWideChange);
+onBeforeUnmount(() => wideQuery?.removeEventListener("change", onWideChange));
 const deleting = ref<string>();
 const acting = ref<{ name: string; action: "disable" | "enable" }>();
 const busy = computed(() => !!deleting.value || !!acting.value);
@@ -274,7 +285,8 @@ onMounted(() => void load());
               <span class="status-note" :title="time(row.createdAt)">{{ relativeTime(row.createdAt) }}</span>
             </template>
           </el-table-column>
-          <el-table-column label="操作" width="330" align="right" fixed="right">
+          <!-- el-table 不跟随 fixed 的变化,宽窄切换时用 key 让这一列重新挂载 -->
+          <el-table-column :key="wide ? 'ops-fixed' : 'ops'" label="操作" width="330" align="right" :fixed="wide ? 'right' : false">
             <template #default="{ row }">
               <router-link class="op-link" :to="{ path: `/apps/${encodeURIComponent(row.name)}`, query: { from: 'admin' } }">详情</router-link>
               <router-link class="op-link" :to="{ path: '/audit', query: { app: row.name } }">操作记录</router-link>
