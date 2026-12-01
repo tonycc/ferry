@@ -31,13 +31,24 @@ const orgDepartments = ref<OrgPicker["departments"]>([]);
 const goneOnly = ref(route.query.gone === "1");
 /** 只看某个人负责的应用:负责人下拉框;人员页标记离职前“先去转交”跳过来时带 ?owner=<ID> */
 const ownerFilter = ref(typeof route.query.owner === "string" ? route.query.owner : "");
-/** 负责人下拉框的选项:现有应用的负责人,在职的在前 */
+/**
+ * 见过的负责人(每次读列表时记下)。选中的人把应用都转交出去后就不在列表里了,
+ * 下拉框仍要显示他的姓名,而不是用户 ID
+ */
+const knownOwners = new Map<string, { name: string; active: boolean }>();
+/** 负责人下拉框的选项:现有应用的负责人,在职的在前;选中的人已经没有应用时也保留,显示 0 个 */
 const owners = computed(() => {
   const byId = new Map<string, { id: string; name: string; active: boolean; count: number }>();
   for (const a of apps.value) {
     const o = byId.get(a.ownerId) ?? { id: a.ownerId, name: a.ownerName, active: a.ownerActive, count: 0 };
     o.count++;
     byId.set(a.ownerId, o);
+  }
+  // 列表还没读回来时(带 ?owner= 打开页面)显示“加载中…”,不显示用户 ID
+  if (ownerFilter.value && !byId.has(ownerFilter.value)) {
+    const known = knownOwners.get(ownerFilter.value);
+    const name = known?.name ?? (loading.value ? "加载中…" : ownerFilter.value);
+    byId.set(ownerFilter.value, { id: ownerFilter.value, name, active: known?.active ?? true, count: 0 });
   }
   return [...byId.values()].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "zh-CN"));
 });
@@ -108,17 +119,27 @@ const companyVisibleCount = computed(
   () => apps.value.filter((a) => a.visibility === "company" && a.live && !a.disabled && !a.unpublished).length,
 );
 
-const shown = computed(() => {
+/** 除状态以外的筛选都用上的结果:状态下拉框的数量按它算,和选中后看到的行数一致 */
+const filteredExceptStat = computed(() => {
   const q = filter.value.trim().toLowerCase();
   return apps.value
-    .filter((a) => !stat.value || appStatKey(a) === stat.value)
     .filter((a) => !visibilityFilter.value || a.visibility === visibilityFilter.value)
     .filter((a) => !goneOnly.value || !a.ownerActive)
     .filter((a) => !ownerFilter.value || a.ownerId === ownerFilter.value)
     .filter((a) => !departmentScope.value || a.departments.some((d) => departmentScope.value!.has(d)))
-    .filter((a) => !q || [a.name, a.ownerName, ...a.departmentNames].some((t) => t.toLowerCase().includes(q)))
-    .sort((a, b) => appStatus(a)[2] - appStatus(b)[2] || a.name.localeCompare(b.name));
+    .filter((a) => !q || [a.name, a.ownerName, ...a.departmentNames].some((t) => t.toLowerCase().includes(q)));
 });
+const statOptionCounts = computed(() => {
+  const result: Record<StatKey, number> = { live: 0, pending: 0, offline: 0, disabled: 0 };
+  for (const app of filteredExceptStat.value) result[appStatKey(app)]++;
+  return result;
+});
+
+const shown = computed(() =>
+  filteredExceptStat.value
+    .filter((a) => !stat.value || appStatKey(a) === stat.value)
+    .sort((a, b) => appStatus(a)[2] - appStatus(b)[2] || a.name.localeCompare(b.name)),
+);
 
 const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [filter, stat, visibilityFilter, goneOnly, ownerFilter, departmentFilter]);
 const filtering = computed(
@@ -162,6 +183,7 @@ async function load(manual = false) {
       api.get<OrgPicker>("/api/org/picker").catch(() => undefined),
     ]);
     apps.value = list;
+    for (const a of list) knownOwners.set(a.ownerId, { name: a.ownerName, active: a.ownerActive });
     if (org) orgDepartments.value = org.departments;
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
@@ -271,7 +293,7 @@ onMounted(() => void load());
               style="width: 280px"
             />
             <el-select v-model="stat" clearable placeholder="全部状态" style="width: 120px">
-              <el-option v-for="(label, key) in STAT_LABEL" :key="key" :value="key" :label="`${label} ${counts[key]}`" />
+              <el-option v-for="(label, key) in STAT_LABEL" :key="key" :value="key" :label="`${label} ${statOptionCounts[key]}`" />
             </el-select>
             <el-select v-model="visibilityFilter" clearable placeholder="全部可见范围" style="width: 140px">
               <el-option v-for="(label, key) in VISIBILITY" :key="key" :value="key" :label="label" />
