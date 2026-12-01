@@ -1,6 +1,7 @@
 /**
  * 组织架构:部门树和人员。一期由平台管理员在控制台维护(存在数据库里),见 org/service.ts。
- * ID 都带来源前缀:控制台新建的是 local:,早期从组织架构文件导入的是 dingtalk:,以后接入钉钉同步时沿用 dingtalk:。
+ * ID 都带来源前缀:控制台新建的是 local:,早期从组织架构文件导入的和钉钉同步新建的是 dingtalk:。
+ * ID 一旦建好就不再改(应用、令牌、审计、可见名单都按它关联)。和钉钉的对应关系只看 dingtalkId,不看前缀。
  */
 export interface OrgDepartment {
   id: string;
@@ -12,6 +13,8 @@ export interface OrgDepartment {
    * 也能打开这些应用(不论可见范围)。已离职的负责人不算
    */
   managerIds?: string[];
+  /** 对应的钉钉部门 ID。有值时名称和上级部门由钉钉同步维护,控制台上不能改;为空表示控制台建的 */
+  dingtalkId?: string;
 }
 
 export interface OrgUser {
@@ -26,6 +29,10 @@ export interface OrgUser {
   departmentIds: string[];
   /** 在控制台设为平台管理员(.env 的 ADMIN_USERS 里的人不论这里是什么都是管理员) */
   isAdmin?: boolean;
+  /** 对应的钉钉用户 ID。有值时姓名、手机号、工号、部门、在职状态由钉钉同步维护,控制台上不能改 */
+  dingtalkId?: string;
+  /** 已对应钉钉的在职人员,连续几次同步没在钉钉里取到(到 2 次标记离职);取到后清零 */
+  dingtalkMissing?: number;
 }
 
 export interface OrgSnapshot {
@@ -75,6 +82,10 @@ export function validateSnapshot(next: OrgSnapshot): string[] {
     }
   }
   if (hasCycle(departments)) problems.push("部门的上下级关系有环");
+  const linkedDepartments = next.departments.flatMap((d) => (d.dingtalkId ? [d.dingtalkId] : []));
+  if (new Set(linkedDepartments).size !== linkedDepartments.length) problems.push("两个部门对应同一个钉钉部门");
+  const linkedUsers = next.users.flatMap((u) => (u.dingtalkId ? [u.dingtalkId] : []));
+  if (new Set(linkedUsers).size !== linkedUsers.length) problems.push("两个人员对应同一个钉钉用户");
   const userIds = new Set(next.users.map((u) => u.id));
   for (const d of next.departments) {
     const missing = d.managerIds?.find((id) => !userIds.has(id));

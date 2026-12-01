@@ -2,7 +2,8 @@
 import { OfficeBuilding, Refresh, Search, User } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref, watch } from "vue";
-import { api, ApiError, type AdminDepartment, type AdminOrg, type AdminUser } from "../api";
+import { api, ApiError, type AdminDepartment, type AdminOrg, type AdminUser, type DingTalkStatus } from "../api";
+import DingTalkSyncBar from "../components/DingTalkSyncBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
 import { useLocalPagination } from "../composables/useLocalPagination";
@@ -13,6 +14,10 @@ const loading = ref(true);
 const refreshing = ref(false);
 const forbidden = ref(false);
 const busy = ref(false);
+/** 钉钉同步状态;没开同步时为 null */
+const sync = ref<DingTalkStatus | null>(null);
+const unmatched = computed(() => new Set(sync.value?.unmatchedDepartmentIds ?? []));
+const LOCKED_TIP = "从钉钉同步来的部门，请在钉钉里修改，下次同步后生效";
 
 interface TreeNode {
   id: string;
@@ -21,10 +26,12 @@ interface TreeNode {
   subtreeCount: number;
   managerIds: string[];
   isRoot: boolean;
+  /** 开了钉钉同步、从钉钉来的部门:名称、上级、删除在钉钉里改 */
+  locked: boolean;
   children: TreeNode[];
 }
 
-function buildTree(list: AdminDepartment[], skip?: string): TreeNode[] {
+function buildTree(list: AdminDepartment[], skip?: string, syncing = false): TreeNode[] {
   const nodes = new Map(
     list
       .filter((d) => d.id !== skip)
@@ -37,6 +44,7 @@ function buildTree(list: AdminDepartment[], skip?: string): TreeNode[] {
           subtreeCount: d.memberCount,
           managerIds: d.managerIds ?? [],
           isRoot: d.parentId === null,
+          locked: syncing && d.dingtalk,
           children: [] as TreeNode[],
         },
       ]),
@@ -62,7 +70,7 @@ function buildTree(list: AdminDepartment[], skip?: string): TreeNode[] {
   return roots;
 }
 
-const tree = computed(() => buildTree(departments.value));
+const tree = computed(() => buildTree(departments.value, undefined, !!sync.value));
 const totalMembers = computed(() => departments.value.reduce((sum, d) => sum + d.memberCount, 0));
 const childrenOf = (id: string) => departments.value.filter((d) => d.parentId === id);
 const userName = (id: string) => users.value.find((u) => u.id === id)?.name ?? id;
@@ -77,6 +85,7 @@ async function load(manual = false) {
     const org = await api.get<AdminOrg>("/api/admin/org");
     departments.value = org.departments;
     users.value = org.users;
+    sync.value = org.dingtalk;
     // 选中的部门被删了(或第一次打开)时选最上级部门
     if (!org.departments.some((d) => d.id === selectedId.value)) {
       selectedId.value = org.departments.find((d) => d.parentId === null)?.id;
@@ -261,8 +270,15 @@ onMounted(() => void load());
             <div class="panel-title">组织架构树</div>
             <span class="status-note">共 {{ departments.length }} 个部门 · {{ totalMembers }} 人次</span>
           </div>
-          <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
+          <div class="filter-bar">
+            <DingTalkSyncBar v-if="sync" :status="sync" @synced="load()" />
+            <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
+          </div>
         </div>
+        <p v-if="sync" class="panel-note">
+          部门从钉钉同步，要在钉钉里改名、调整或删除；部门负责人在这里设。
+          标“本地”的是钉钉里没有、在这里建的部门，照常在这里维护。
+        </p>
         <p class="panel-note">
           只能删除没有下级部门、也没有成员（含已离职成员）的空部门。调整上级部门会立即影响相关应用的访问范围。
           部门负责人是本部门及全部下级部门员工的上级：能查看他们的全部应用、调整谁能看，也能打开这些应用。
@@ -284,6 +300,7 @@ onMounted(() => void load());
               <span class="dept-icon" :class="{ root: data.isRoot }"><el-icon><OfficeBuilding /></el-icon></span>
               <span class="dept-name" :class="{ root: data.isRoot }">{{ data.label }}</span>
               <span v-if="data.isRoot" class="root-badge">根部门</span>
+              <StatusTag v-if="unmatched.has(data.id)" type="warning" title="控制台建的部门，钉钉里没有同一上级下同名的部门，在这里维护">本地</StatusTag>
               <span class="count" :title="data.children.length ? `直属 ${data.memberCount} 人，含下级共 ${data.subtreeCount} 人次` : `直属 ${data.memberCount} 人`">
                 {{ data.memberCount }} 人<template v-if="data.children.length && data.subtreeCount !== data.memberCount"> · 含下级 {{ data.subtreeCount }}</template>
               </span>
@@ -298,13 +315,15 @@ onMounted(() => void load());
               <span class="spacer" />
               <div class="node-actions">
                 <el-button link type="primary" size="small" :disabled="busy" @click.stop="openCreate(data.id)">新建下级</el-button>
-                <el-button link size="small" :disabled="busy" @click.stop="openEdit(data.id)">{{ data.isRoot ? "改名" : "编辑" }}</el-button>
+                <el-button link size="small" :disabled="busy || data.locked" :title="data.locked ? LOCKED_TIP : undefined" @click.stop="openEdit(data.id)">
+                  {{ data.isRoot ? "改名" : "编辑" }}
+                </el-button>
                 <el-button
                   v-if="!data.isRoot"
                   link
                   size="small"
                   type="danger"
-                  :disabled="busy || data.memberCount > 0 || childrenOf(data.id).length > 0"
+                  :disabled="busy || data.locked || data.memberCount > 0 || childrenOf(data.id).length > 0"
                   @click.stop="remove(data)"
                 >
                   删除

@@ -3,8 +3,9 @@ import { CopyDocument, Key, Plus, Refresh, Search } from "@element-plus/icons-vu
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { api, ApiError, type AdminAppView, type AdminDepartment, type AdminOrg, type AdminUser } from "../api";
+import { api, ApiError, type AdminAppView, type AdminDepartment, type AdminOrg, type AdminUser, type DingTalkStatus } from "../api";
 import { copyText } from "../clipboard";
+import DingTalkSyncBar from "../components/DingTalkSyncBar.vue";
 import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
 import { useLocalPagination } from "../composables/useLocalPagination";
@@ -18,6 +19,16 @@ const forbidden = ref(false);
 const filter = ref("");
 const status = ref<"active" | "inactive" | "all">("active");
 const busy = ref<string>();
+/** 钉钉同步状态;没开同步时为 null */
+const sync = ref<DingTalkStatus | null>(null);
+/** 只看控制台建的、钉钉里找不到的在职人员 */
+const onlyUnmatched = ref(false);
+const unmatched = computed(() => new Set(sync.value?.unmatchedUserIds ?? []));
+const conflicts = computed(() => new Set(sync.value?.loginConflictIds ?? []));
+const missing = computed(() => new Set(sync.value?.missingOnceIds ?? []));
+/** 开了钉钉同步时,从钉钉来的人资料、离职、恢复都在钉钉里改 */
+const locked = (u: AdminUser) => !!sync.value && u.dingtalk;
+const LOCKED_TIP = "从钉钉同步来的人员，请在钉钉里修改，下次同步后生效";
 
 const PASSWORD: Record<AdminUser["password"], [string, "info" | "warning" | "success"]> = {
   none: ["没设密码", "info"],
@@ -82,11 +93,12 @@ const shown = computed(() => {
   return users.value
     .filter((u) => status.value === "all" || (status.value === "active") === u.active)
     .filter((u) => !roleFilter.value || hasRole(u, roleFilter.value))
+    .filter((u) => !onlyUnmatched.value || unmatched.value.has(u.id))
     .filter((u) => !q || [u.name, u.mobile ?? "", u.jobNumber ?? "", ...namesOf(u)].some((t) => t.toLowerCase().includes(q)))
     .sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "zh-CN"));
 });
 
-const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [status, filter, roleFilter]);
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [status, filter, roleFilter, onlyUnmatched]);
 
 async function load(manual = false) {
   if (manual) refreshing.value = true;
@@ -94,6 +106,8 @@ async function load(manual = false) {
     const org = await api.get<AdminOrg>("/api/admin/org");
     users.value = org.users;
     departments.value = org.departments;
+    sync.value = org.dingtalk;
+    if (unmatched.value.size === 0) onlyUnmatched.value = false;
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     else ElMessage.error((err as Error).message);
@@ -315,8 +329,12 @@ onMounted(() => void load());
             <el-select v-model="roleFilter" clearable placeholder="全部角色" style="width: 130px">
               <el-option v-for="(label, key) in ROLE_LABEL" :key="key" :value="key" :label="label" />
             </el-select>
+            <el-check-tag v-if="unmatched.size" :checked="onlyUnmatched" type="warning" @change="onlyUnmatched = !onlyUnmatched">
+              钉钉里找不到 {{ unmatched.size }}
+            </el-check-tag>
           </div>
           <div class="filter-bar">
+            <DingTalkSyncBar v-if="sync" :status="sync" @synced="load()" />
             <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
             <el-button type="primary" :icon="Plus" :disabled="loading || departments.length === 0" @click="openCreate">新增人员</el-button>
           </div>
@@ -330,6 +348,26 @@ onMounted(() => void load());
                   <span :class="{ muted: !row.active }" class="person-name">{{ row.name }}</span>
                   <StatusTag v-if="!row.active" type="info" class="tag">已离职</StatusTag>
                   <StatusTag v-if="row.id === me?.id" type="info" plain class="tag">我</StatusTag>
+                  <StatusTag v-if="sync && row.dingtalk" type="primary" plain class="tag" title="从钉钉同步来的">钉钉</StatusTag>
+                  <StatusTag
+                    v-if="unmatched.has(row.id)"
+                    type="warning"
+                    class="tag"
+                    title="控制台建的人，钉钉里没有手机号相同的人。核对手机号（改对后下次同步会对应上），或者标记离职；外部人员可以留着"
+                  >
+                    钉钉里找不到
+                  </StatusTag>
+                  <StatusTag
+                    v-if="missing.has(row.id)"
+                    type="danger"
+                    class="tag"
+                    title="上次同步在钉钉里没取到这个人。下次同步还没有就标记离职；如果他还在职，检查钉钉应用的通讯录权限范围（隐藏部门、企业账号）"
+                  >
+                    下次同步离职
+                  </StatusTag>
+                  <StatusTag v-if="conflicts.has(row.id)" type="warning" class="tag" title="钉钉里的手机号或工号和别的在职人员重复，这一项没有写入">
+                    账号重复
+                  </StatusTag>
                 </div>
               </div>
             </template>
@@ -371,7 +409,7 @@ onMounted(() => void load());
           </el-table-column>
           <el-table-column width="260" align="right">
             <template #default="{ row }">
-              <el-button size="small" :disabled="!!busy" @click="openEdit(row)">编辑</el-button>
+              <el-button size="small" :disabled="!!busy || locked(row)" :title="locked(row) ? LOCKED_TIP : undefined" @click="openEdit(row)">编辑</el-button>
               <el-button v-if="row.active" size="small" :loading="busy === row.id" :disabled="!!busy && busy !== row.id" @click="reset(row)">
                 {{ row.password === "none" ? "生成初始密码" : "重置密码" }}
               </el-button>
@@ -383,9 +421,13 @@ onMounted(() => void load());
                       <el-dropdown-item command="admin" :disabled="row.fixedAdmin || (row.isAdmin && row.id === me?.id)">
                         {{ row.isAdmin ? "取消管理员" : "设为管理员" }}
                       </el-dropdown-item>
-                      <el-dropdown-item command="deactivate" :disabled="row.id === me?.id || row.fixedAdmin" divided>标记离职</el-dropdown-item>
+                      <el-dropdown-item command="deactivate" :disabled="row.id === me?.id || row.fixedAdmin || locked(row)" divided>
+                        {{ locked(row) ? "离职在钉钉里处理" : "标记离职" }}
+                      </el-dropdown-item>
                     </template>
-                    <el-dropdown-item v-else command="reactivate">恢复在职</el-dropdown-item>
+                    <el-dropdown-item v-else command="reactivate" :disabled="locked(row)">
+                      {{ locked(row) ? "恢复在钉钉里处理" : "恢复在职" }}
+                    </el-dropdown-item>
                   </el-dropdown-menu>
                 </template>
               </el-dropdown>
@@ -452,6 +494,9 @@ onMounted(() => void load());
             style="width: 100%"
           />
         </el-form-item>
+        <p v-if="sync && !dialog.editing" class="status-note">
+          人员已从钉钉同步。这里只用来添加钉钉里没有的人（如外部人员）；手机号和钉钉里某人相同的，下次同步会对应上那个人。
+        </p>
         <el-form-item v-if="!dialog.editing" label="">
           <el-checkbox v-model="dialog.form.isAdmin">设为平台管理员</el-checkbox>
         </el-form-item>

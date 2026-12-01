@@ -107,6 +107,8 @@ export const orgDepartments = pgTable("org_departments", {
   name: text("name").notNull(),
   /** 部门负责人(人员 ID):是本部门及全部下级部门员工的上级,能查看他们的应用并调整可见范围 */
   managerIds: jsonb("manager_ids").notNull().default([]),
+  /** 对应的钉钉部门 ID(dept_id);为空表示控制台建的,不归钉钉同步管 */
+  dingtalkId: text("dingtalk_id").unique(),
 });
 
 /** 组织架构:人员。离职的人 active 为 false,保留最后所属的部门 */
@@ -120,6 +122,10 @@ export const orgUsers = pgTable("org_users", {
   mobile: text("mobile"),
   /** 在控制台设为平台管理员;.env 的 ADMIN_USERS 里的人不论这里是什么都是管理员 */
   isAdmin: boolean("is_admin").notNull().default(false),
+  /** 对应的钉钉用户 ID(userid);为空表示控制台建的,不归钉钉同步管 */
+  dingtalkId: text("dingtalk_id").unique(),
+  /** 连续几次同步没在钉钉里取到;到 2 次标记离职 */
+  dingtalkMissing: integer("dingtalk_missing").notNull().default(0),
 });
 
 /** 登录密码(手机号 + 密码登录):只存 scrypt 哈希;must_change 表示管理员生成的初始密码,登录后必须先改 */

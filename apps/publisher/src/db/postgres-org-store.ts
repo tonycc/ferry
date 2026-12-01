@@ -26,7 +26,7 @@ export class PostgresOrgStore implements OrgStore {
       for (let i = 0; i < next.departments.length; i += 500) {
         await tx
           .insert(schema.orgDepartments)
-          .values(next.departments.slice(i, i + 500).map((d) => ({ id: d.id, parentId: d.parentId, name: d.name, managerIds: d.managerIds ?? [] })));
+          .values(next.departments.slice(i, i + 500).map((d) => ({ id: d.id, parentId: d.parentId, name: d.name, managerIds: d.managerIds ?? [], dingtalkId: d.dingtalkId ?? null })));
       }
       for (let i = 0; i < next.users.length; i += 500) {
         await tx.insert(schema.orgUsers).values(
@@ -38,6 +38,8 @@ export class PostgresOrgStore implements OrgStore {
             jobNumber: u.jobNumber ?? null,
             mobile: u.mobile ?? null,
             isAdmin: u.isAdmin ?? false,
+            dingtalkId: u.dingtalkId ?? null,
+            dingtalkMissing: u.dingtalkMissing ?? 0,
           })),
         );
       }
@@ -52,7 +54,13 @@ async function read(db: Db | Tx): Promise<OrgSnapshot | undefined> {
   return {
     departments: departments.map((d) => {
       const managerIds = d.managerIds as string[];
-      return { id: d.id, parentId: d.parentId ?? null, name: d.name, ...(managerIds.length > 0 ? { managerIds } : {}) };
+      return {
+        id: d.id,
+        parentId: d.parentId ?? null,
+        name: d.name,
+        ...(managerIds.length > 0 ? { managerIds } : {}),
+        ...(d.dingtalkId ? { dingtalkId: d.dingtalkId } : {}),
+      };
     }),
     users: users.map((u) => ({
       id: u.id,
@@ -62,6 +70,8 @@ async function read(db: Db | Tx): Promise<OrgSnapshot | undefined> {
       ...(u.jobNumber ? { jobNumber: u.jobNumber } : {}),
       ...(u.mobile ? { mobile: u.mobile } : {}),
       ...(u.isAdmin ? { isAdmin: true } : {}),
+      ...(u.dingtalkId ? { dingtalkId: u.dingtalkId } : {}),
+      ...(u.dingtalkMissing ? { dingtalkMissing: u.dingtalkMissing } : {}),
     })),
   };
 }

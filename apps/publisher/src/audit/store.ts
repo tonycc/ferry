@@ -59,6 +59,8 @@ export const AUDIT_ACTIONS = [
   "department.delete",
   /** 设置部门负责人;detail.managers、detail.fromManagers 是改后、改前的负责人姓名 */
   "department.managers",
+  /** 钉钉通讯录同步(任务 3.9)有改动时记一条:detail 里是各类变化的人数,以及加入、离职、恢复的人的姓名 */
+  "org.sync",
   /** 设置向导第 6 步自检:detail.skipped 为 true 表示跳过了 */
   "setup.selfcheck",
   /** 设置向导第 7 步完成初始化;detail.publicUrl 是正式地址 */

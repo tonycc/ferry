@@ -128,6 +128,7 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "department.update": "修改部门",
   "department.delete": "删除部门",
   "department.managers": "设置部门负责人",
+  "org.sync": "钉钉同步",
   "setup.selfcheck": "初始化自检",
   "setup.complete": "完成初始化",
   "certificate.install": "安装证书",
@@ -205,6 +206,27 @@ export function auditDetail(e: AuditEvent): string {
           ? `,不再是 ${d.managedDepartments.map(String).join("、")} 的负责人`
           : "")
       );
+    case "org.sync": {
+      const names = (key: string, label: string) => {
+        const list = Array.isArray(d[key]) ? (d[key] as unknown[]).map(String) : [];
+        return list.length ? `${label} ${list.join("、")}` : "";
+      };
+      const count = (key: string, label: string) => (Number(d[key]) > 0 ? `${label} ${Number(d[key])}` : "");
+      return [
+        names("joined", "新加入"),
+        names("departed", "离职"),
+        names("returned", "恢复在职"),
+        count("linkedUsers", "对应上控制台建的人"),
+        names("renamedLinks", "按手机号对应、姓名不同(请核对)"),
+        count("updatedUsers", "资料变化"),
+        count("createdDepartments", "新部门"),
+        count("updatedDepartments", "部门调整"),
+        count("removedDepartments", "删除部门"),
+        count("releasedDepartments", "部门改由控制台管理"),
+      ]
+        .filter(Boolean)
+        .join(";");
+    }
     case "department.managers": {
       const names = Array.isArray(d.managers) ? d.managers.map(String) : [];
       return `${String(d.name ?? d.departmentId ?? "")}:${names.length ? `负责人改为 ${names.join("、")}` : "清空了负责人"}`;
