@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
 import { MAX_MANAGERS, type Organization } from "../org/service";
+import type { DingTalkSync } from "../org/dingtalk-sync";
 import { UserError } from "../errors";
 import { readCookies, requireSameOrigin, SESSION_COOKIE, sessionUserFrom, type IdentityResolver } from "../identity";
 import { LOGIN_PAGE } from "./pages";
@@ -43,6 +44,7 @@ export function registerAuthRoutes(
   options: AuthRouteOptions,
   gateway?: Gateway,
   organization?: Organization,
+  dingtalk?: DingTalkSync,
 ): void {
   const cookie = (value: string, maxAgeSeconds: number) =>
     [
@@ -131,8 +133,23 @@ export function registerAuthRoutes(
     app.get("/api/admin/org", async (req) => {
       await admin(req);
       const [view, statuses] = await Promise.all([organization.view(), auth.passwordStatuses()]);
+      const status = dingtalk?.status();
       return {
-        departments: view.departments,
+        // 开了钉钉同步时有:上次同步的结果,以及要管理员处理的人员和部门(只给 ID,名称在下面的列表里)
+        dingtalk: status
+          ? {
+              running: status.running,
+              lastRunAt: status.lastRunAt ?? null,
+              lastAppliedAt: status.lastAppliedAt ?? null,
+              result: status.result ?? null,
+              message: status.message ?? null,
+              unmatchedUserIds: status.report?.unmatchedUsers ?? [],
+              unmatchedDepartmentIds: status.report?.unmatchedDepartments ?? [],
+              loginConflictIds: status.report?.loginConflicts ?? [],
+              keptFixedAdminIds: status.report?.keptFixedAdmins ?? [],
+            }
+          : null,
+        departments: view.departments.map(({ dingtalkId, ...d }) => ({ ...d, dingtalk: !!dingtalkId })),
         users: view.users.map((u) => ({
           id: u.id,
           name: u.name,
@@ -143,9 +160,19 @@ export function registerAuthRoutes(
           isAdmin: u.isAdmin,
           fixedAdmin: u.fixedAdmin,
           password: statuses.get(u.id) ?? "none",
+          dingtalk: !!u.dingtalkId,
         })),
       };
     });
+
+    if (dingtalk) {
+      /** 立即同步一次(不等定时);返回同步后的状态 */
+      app.post("/api/admin/org/sync", async (req) => {
+        await admin(req);
+        const status = await dingtalk.run();
+        return { result: status.result ?? null, message: status.message ?? null };
+      });
+    }
 
     app.post("/api/admin/departments", async (req, reply) => {
       const user = await admin(req);

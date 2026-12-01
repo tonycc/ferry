@@ -171,6 +171,7 @@ export type AuditAction =
   | "department.update"
   | "department.delete"
   | "department.managers"
+  | "org.sync"
   | "setup.selfcheck"
   | "setup.complete"
   | "certificate.install";
@@ -209,6 +210,8 @@ export interface AdminUser {
   /** 在服务配置 ADMIN_USERS 里指定的管理员,控制台上不能取消 */
   fixedAdmin: boolean;
   password: "none" | "initial" | "set";
+  /** 从钉钉同步来的:开了钉钉同步时资料、离职和恢复要在钉钉里改 */
+  dingtalk: boolean;
 }
 
 export interface AdminDepartment {
@@ -220,9 +223,29 @@ export interface AdminDepartment {
   memberCount: number;
   /** 部门负责人:本部门及全部下级部门员工的上级 */
   managerIds?: string[];
+  /** 从钉钉同步来的:开了钉钉同步时名称、上级和删除要在钉钉里改 */
+  dingtalk: boolean;
+}
+
+/** 钉钉通讯录同步的状态;没开同步时 AdminOrg.dingtalk 为 null */
+export interface DingTalkStatus {
+  running: boolean;
+  lastRunAt: string | null;
+  lastAppliedAt: string | null;
+  /** applied 已应用;rejected 数据有问题没应用;failed 没取到数据;null 还没同步过 */
+  result: "applied" | "rejected" | "failed" | null;
+  message: string | null;
+  /** 控制台建的在职人员、部门,钉钉里没有对应的 */
+  unmatchedUserIds: string[];
+  unmatchedDepartmentIds: string[];
+  /** 手机号或工号和别人重复、这个字段没写入的钉钉人员 */
+  loginConflictIds: string[];
+  /** 钉钉里找不到、但在 ADMIN_USERS 里没有标记离职的人 */
+  keptFixedAdminIds: string[];
 }
 
 export interface AdminOrg {
+  dingtalk: DingTalkStatus | null;
   departments: AdminDepartment[];
   users: AdminUser[];
 }

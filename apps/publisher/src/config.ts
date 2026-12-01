@@ -116,6 +116,19 @@ const envSchema = z.object({
    * 一期没有对外发通知的渠道,不设置时通知内容不会记录
    */
   NOTIFY_VIA: z.enum(["log"]).optional(),
+  /**
+   * 钉钉通讯录同步(任务 3.9):钉钉开发者后台企业内部应用的 Client ID(原 AppKey)和 Client Secret(原 AppSecret)。
+   * 两个都设了才开启;应用要有“通讯录部门信息读权限”“通讯录部门成员读权限”和“企业员工手机号信息”权限。
+   * 不设时人员和部门全部在控制台维护
+   */
+  DINGTALK_APP_KEY: z.string().optional(),
+  DINGTALK_APP_SECRET: z.string().optional(),
+  /** 多久同步一次(分钟) */
+  DINGTALK_SYNC_MINUTES: z.coerce.number().int().min(5).default(60),
+  /** 钉钉旧版服务端接口的地址,只在测试时换成本地的假钉钉 */
+  DINGTALK_API_URL: z.string().default("https://oapi.dingtalk.com"),
+  /** 取钉钉 accessToken 的地址,只在测试时换 */
+  DINGTALK_TOKEN_URL: z.string().default("https://api.dingtalk.com/v1.0/oauth2/accessToken"),
   /** 登录有效期 */
   SESSION_DAYS: z.coerce.number().positive().default(7),
   /**
@@ -145,5 +158,9 @@ export function isLoopbackHost(host: string): boolean {
 export type Config = z.infer<typeof envSchema>;
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
-  return envSchema.parse(env);
+  const config = envSchema.parse(env);
+  if (!!config.DINGTALK_APP_KEY?.trim() !== !!config.DINGTALK_APP_SECRET?.trim()) {
+    throw new Error("DINGTALK_APP_KEY 和 DINGTALK_APP_SECRET 要么都设,要么都不设");
+  }
+  return config;
 }

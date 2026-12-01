@@ -1,0 +1,15 @@
+{
+  "departments": [
+    { "dept_id": 1, "name": "示例公司" },
+    { "dept_id": 2, "parent_id": 1, "name": "财务部" },
+    { "dept_id": 3, "parent_id": 1, "name": "销售部" },
+    { "dept_id": 4, "parent_id": 2, "name": "应付组" }
+  ],
+  "users": [
+    { "userid": "admin", "name": "管理员", "mobile": "13800000000", "dept_id_list": [1] },
+    { "userid": "zhangsan", "name": "张三", "mobile": "13800000001", "job_number": "A001", "dept_id_list": [2] },
+    { "userid": "lisi", "name": "李四", "mobile": "13800000002", "job_number": "A002", "dept_id_list": [4] },
+    { "userid": "wangwu", "name": "王五", "mobile": "13800000003", "dept_id_list": [3] },
+    { "userid": "zhaoliu", "name": "赵六", "mobile": "13800000004", "dept_id_list": [3, 4] }
+  ]
+}
