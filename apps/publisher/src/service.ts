@@ -90,6 +90,11 @@ export interface MyAppView extends AppView {
    * false:下级员工的应用,只能查看、调整可见范围;发布、回滚、下线、日志、密钥只有负责人本人能操作
    */
   isOwner: boolean;
+  /**
+   * 当前用户和这个应用的关系:owner 负责人本人;manager 负责人的上级(部门负责人);
+   * admin 平台管理员(不是负责人也不是上级)。manager 和 admin 都只能查看、调整可见范围
+   */
+  viewerRole: "owner" | "manager" | "admin";
 }
 
 /** 指定范围的名单,带上名称(控制台显示用);已不在组织架构里的部门、人员显示 ID */
@@ -535,8 +540,9 @@ export class PublisherService {
   }
 
   /** 负责人本人或他的上级(部门负责人)可以查看 */
-  async appDetail(user: User, appName: string): Promise<AppDetailView> {
-    const app = await this.viewableApp(user, appName);
+  /** allowAdmin:平台管理员也能看(只在控制台网页上,个人令牌不行) */
+  async appDetail(user: User, appName: string, options: { allowAdmin?: boolean } = {}): Promise<AppDetailView> {
+    const app = await this.viewableApp(user, appName, options.allowAdmin);
     // 只取最新 50 条摘要(已剥离 error.logs 大字段,从新到旧排列)
     const releases = await this.store.listReleaseSummaries(app.name, 50);
     const latest = releases[0]?.manifest;
@@ -565,8 +571,8 @@ export class PublisherService {
   }
 
   /**
-   * 负责人(allowManager 时也可以是他的上级,即部门负责人)修改可见范围,立即生效(网关每个请求都按它判断);之后发布时不再用 app.yaml 里的值。
-   * 上级改的时候通知负责人
+   * 负责人(allowManager 时也可以是他的上级,即部门负责人,或平台管理员)修改可见范围,立即生效(网关每个请求都按它判断);
+   * 之后发布时不再用 app.yaml 里的值。上级或管理员改的时候通知负责人
    */
   async setVisibility(
     user: User,
@@ -575,7 +581,8 @@ export class PublisherService {
     options: { allowManager?: boolean; audience?: Audience } = {},
   ): Promise<MyAppView> {
     // agent(MCP)只操作本人的应用;控制台上上级也能改
-    const app = options.allowManager ? await this.viewableApp(user, appName) : await this.ownApp(user, appName);
+    // allowManager 只在控制台网页上传(个人令牌不传),这时管理员也能改
+    const app = options.allowManager ? await this.viewableApp(user, appName, true) : await this.ownApp(user, appName);
     let audience: Audience | undefined;
     if (visibility === "custom") {
       if (!options.audience) throw new UserError("invalid_input", "“指定范围”要选部门或人员");
@@ -588,17 +595,21 @@ export class PublisherService {
     if (audience) app.audience = audience;
     await this.store.setAppVisibility(app.name, visibility, true, audience);
     if (from !== visibility || audienceChanged) {
-      const byManager = app.ownerId !== user.id;
+      const role = await this.viewerRoleOf(user, app);
+      const byManager = role === "manager";
+      const byAdmin = role === "admin";
       await this.audit.record(user.id, "app.visibility", app, {
         from,
         to: visibility,
         ...(audience ? { audience: await this.audienceSummary(audience) } : {}),
         ...(byManager ? { byManager } : {}),
+        ...(byAdmin ? { byAdmin } : {}),
       });
-      if (byManager) {
+      if (byManager || byAdmin) {
         const name = (await this.adapters.directory.nameOf(user.id)) ?? user.id;
+        const who = byAdmin ? `管理员 ${name}` : `${name}(你的上级)`;
         await this.adapters.notifier
-          .notify(app.ownerId, `${name}(你的上级)把应用 ${app.name} 的可见范围改为了 ${VISIBILITY_TEXT[visibility]}`)
+          .notify(app.ownerId, `${who}把应用 ${app.name} 的可见范围改为了 ${VISIBILITY_TEXT[visibility]}`)
           .catch((err) => console.error(`通知应用 ${app.name} 的负责人时出错`, err));
       }
     }
@@ -1338,13 +1349,22 @@ export class PublisherService {
     };
   }
 
-  /** 负责人本人或他的上级能看的应用;别人的应用一律当作不存在 */
-  private async viewableApp(user: User, appName: string): Promise<AppRecord> {
+  /**
+   * 负责人本人、他的上级(allowAdmin 时还有平台管理员)能看的应用;别人的应用一律当作不存在。
+   * 管理员只在控制台网页上放行:个人令牌(agent)拿不到别人应用的详情
+   */
+  private async viewableApp(user: User, appName: string, allowAdmin = false): Promise<AppRecord> {
     const app = await this.store.getApp(appName);
-    if (!app || (app.ownerId !== user.id && !(await this.adapters.directory.isManagerOf(user.id, app.ownerId)))) {
-      throw new UserError("not_found", `应用 ${appName} 不存在`);
-    }
+    const role = app && (await this.viewerRoleOf(user, app));
+    if (!app || !role || (role === "admin" && !allowAdmin)) throw new UserError("not_found", `应用 ${appName} 不存在`);
     return app;
+  }
+
+  /** 负责人优先于上级,上级优先于管理员;都不是时为空 */
+  private async viewerRoleOf(user: User, app: AppRecord): Promise<MyAppView["viewerRole"] | undefined> {
+    if (app.ownerId === user.id) return "owner";
+    if (await this.adapters.directory.isManagerOf(user.id, app.ownerId)) return "manager";
+    return user.isAdmin ? "admin" : undefined;
   }
 
   private async toMyAppView(user: User, app: AppRecord): Promise<MyAppView> {
@@ -1353,6 +1373,8 @@ export class PublisherService {
       ownerId: app.ownerId,
       ownerName: (await this.adapters.directory.nameOf(app.ownerId)) ?? app.ownerId,
       isOwner: app.ownerId === user.id,
+      // 列表里只有自己和下级的应用,不会是 admin;详情页可能是
+      viewerRole: (await this.viewerRoleOf(user, app)) ?? "manager",
     };
   }
 

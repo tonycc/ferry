@@ -234,7 +234,10 @@ onMounted(() => void load());
                       <el-icon><CopyDocument /></el-icon>
                     </button>
                   </div>
-                  <router-link class="status-note audit-link" :to="{ path: '/audit', query: { app: row.name } }">查看操作记录</router-link>
+                  <span class="row-links">
+                    <router-link class="status-note audit-link" :to="{ path: `/apps/${encodeURIComponent(row.name)}`, query: { from: 'admin' } }">查看详情</router-link>
+                    <router-link class="status-note audit-link" :to="{ path: '/audit', query: { app: row.name } }">查看操作记录</router-link>
+                  </span>
                 </div>
               </div>
             </template>
@@ -337,6 +340,7 @@ onMounted(() => void load());
 <style scoped>
 .ext-icon { font-size: 12px; color: var(--color-text-muted); }
 .audit-link:hover { color: var(--color-brand); }
+.row-links { display: inline-flex; gap: 10px; }
 .reason-text { color: #B91C1C; }
 .owner-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .gone-tag { padding: 0 8px; border-radius: 999px; background: #FFF7ED; color: #9A3412; font-size: 11px; font-weight: 600; line-height: 1.8; }

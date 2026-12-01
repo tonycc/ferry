@@ -49,7 +49,7 @@ const groups: NavGroup[] = [
     label: "平台管理",
     admin: true,
     items: [
-      { path: "/admin", label: "管理全部应用", hint: "全局应用管控、停用与删除", icon: markRaw(Files) },
+      { path: "/admin", label: "管理应用", hint: "全部应用的查看、停用、转交与删除", icon: markRaw(Files) },
       { path: "/users", label: "人员", hint: "维护成员账号、初始密码与离职", icon: markRaw(User) },
       { path: "/departments", label: "部门", hint: "维护部门树与可见范围关系", icon: markRaw(OfficeBuilding) },
       { path: "/audit", label: "审计日志", hint: "追溯发布、停用与配置变更", icon: markRaw(Document) },
@@ -63,14 +63,18 @@ const flatNavItems = computed(() => visibleGroups.value.flatMap((g) => g.items.m
 const route = useRoute();
 const router = useRouter();
 /** 应用详情页也算在“我的应用”下 */
-const active = computed(() => "/" + (route.path.split("/")[1] ?? "apps"));
+// 从“管理应用”打开的应用详情(?from=admin)仍高亮“管理应用”
+const active = computed(() => (route.query.from === "admin" ? "/admin" : "/" + (route.path.split("/")[1] ?? "apps")));
 /** 顶栏标题:应用详情页显示应用名,其他页面用路由里的标题 */
 const title = computed(() =>
   typeof route.params.name === "string" ? route.params.name : ((route.meta.title as string | undefined) ?? ""),
 );
 /** 顶栏面包屑的第一段:当前页面所在的导航分组 */
 const activeGroup = computed(() => groups.find((g) => g.items.some((i) => i.path === active.value))?.label);
-const back = computed(() => route.meta.back as { label: string; to: string } | undefined);
+/** 从“管理应用”打开的应用详情(?from=admin)返回“管理应用”,否则按路由配置返回 */
+const back = computed(() =>
+  route.query.from === "admin" ? { label: "管理应用", to: "/admin" } : (route.meta.back as { label: string; to: string } | undefined),
+);
 const initial = computed(() => Array.from(me.value?.name ?? "")[0] ?? "");
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 

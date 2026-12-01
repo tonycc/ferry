@@ -77,6 +77,8 @@ export interface MyAppView extends AppView {
   ownerName: string;
   /** false:下级员工的应用,只能查看和调整可见范围 */
   isOwner: boolean;
+  /** owner 负责人本人;manager 负责人的上级;admin 平台管理员(在“管理应用”里打开的)。后两者只能查看和调整可见范围 */
+  viewerRole: "owner" | "manager" | "admin";
 }
 
 export interface ReleaseSummary {

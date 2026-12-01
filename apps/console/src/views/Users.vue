@@ -195,7 +195,7 @@ async function deactivate(user: AdminUser) {
     await ElMessageBox.confirm(
       base +
         `他负责 ${owned.length} 个应用（${names}）。离职后应用照常运行、同事照常访问，但没人能再发布、回滚或改密钥。` +
-        "建议先转交给接手的同事，也可以离职后在“管理全部应用”里转交。以后可以恢复在职。",
+        "建议先转交给接手的同事，也可以离职后在“管理应用”里转交。以后可以恢复在职。",
       "标记离职",
       { confirmButtonText: "标记离职", cancelButtonText: "先去转交", distinguishCancelAndClose: true, type: "warning" },
     );
@@ -221,7 +221,7 @@ async function toggleAdmin(user: AdminUser) {
   const make = !user.isAdmin;
   const ok = await confirm(
     make
-      ? `把 ${user.name} 设为平台管理员：可以管理全部应用（停用、删除）、人员和部门，查看审计日志，并接收告警。`
+      ? `把 ${user.name} 设为平台管理员：可以管理全部应用（查看、停用、转交、删除）、人员和部门，查看审计日志，并接收告警。`
       : `取消 ${user.name} 的平台管理员身份。`,
     make ? "设为管理员" : "取消管理员",
     make ? "设为管理员" : "取消管理员",

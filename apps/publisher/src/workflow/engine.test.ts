@@ -234,7 +234,7 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
 
       expect(await canSee(service, boss, "ledger.apps.test")).toBe(true);
       expect(await canSee(service, bob, "ledger.apps.test")).toBe(false);
-      expect((await service.appDetail(boss, "ledger")).isOwner).toBe(false);
+      expect((await service.appDetail(boss, "ledger"))).toMatchObject({ isOwner: false, viewerRole: "manager" });
 
       await expect(service.setVisibility(boss, "ledger", "company")).rejects.toThrow("不存在"); // agent 的入口只认本人
       await service.setVisibility(boss, "ledger", "department", { allowManager: true });
@@ -249,6 +249,31 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       await expect(service.listSecrets(boss, "ledger")).rejects.toThrow("不存在");
       const releaseId = (await service.appDetail(alice, "ledger")).releases[0]!.releaseId;
       await expect(service.status(boss, releaseId)).rejects.toThrow("不存在");
+    });
+
+    it("平台管理员:能看任意应用的详情、在控制台改可见范围(记审计、通知负责人);其余操作仍只有负责人能做", async () => {
+      const { adapters, service, publish } = setup();
+      await publish("v1");
+
+      // 个人令牌(agent)的入口不放行管理员,控制台网页才放行
+      await expect(service.appDetail(admin, "ledger")).rejects.toThrow("不存在");
+      const detail = await service.appDetail(admin, "ledger", { allowAdmin: true });
+      expect(detail).toMatchObject({ name: "ledger", isOwner: false, viewerRole: "admin" });
+      expect((await service.appDetail(alice, "ledger")).viewerRole).toBe("owner");
+      // “我的应用”里不会多出别人的应用
+      expect(await service.listApps(admin, { includeSubordinates: true })).toEqual([]);
+
+      await expect(service.setVisibility(admin, "ledger", "company")).rejects.toThrow("不存在"); // agent 的入口只认本人
+      await service.setVisibility(admin, "ledger", "company", { allowManager: true });
+      expect((await service.appDetail(alice, "ledger")).visibility).toBe("company");
+      expect(adapters.notifier.sent.at(-1)).toMatchObject({ userId: "alice", message: expect.stringContaining("管理员 root") });
+      const [event] = (await service.listAudit(admin, { action: "app.visibility" })).events;
+      expect(event).toMatchObject({ actorId: admin.id, detail: { to: "company", byAdmin: true } });
+      expect(event!.detail).not.toHaveProperty("byManager");
+
+      await expect(service.rollback(admin, "ledger")).rejects.toThrow("不存在");
+      await expect(service.getLogs(admin, "ledger")).rejects.toThrow("不存在");
+      await expect(service.listSecrets(admin, "ledger")).rejects.toThrow("不存在");
     });
 
     it("指定范围:控制台设部门和人员,网关按名单放行;agent 入口设不了,改三档后保留名单", async () => {

@@ -372,6 +372,18 @@ describe.each(storeCases("ferry_test_transfer"))("存储:$name", (c) => {
   });
 
   describe("接口", () => {
+    it("管理员看别人的应用详情:网页登录可以,带个人令牌(agent)不行", async () => {
+      const { service, publish } = setup();
+      await publish(dave);
+      const app = buildServer(service, async () => admin, { maxArchiveBytes: 1024 * 1024 });
+      app.log.level = "silent";
+      const web = await app.inject({ method: "GET", url: "/api/apps/ledger" });
+      expect(web.statusCode).toBe(200);
+      expect(web.json()).toMatchObject({ name: "ledger", viewerRole: "admin" });
+      const token = await app.inject({ method: "GET", url: "/api/apps/ledger", headers: { authorization: "Bearer x" } });
+      expect(token.statusCode).toBe(404);
+    });
+
     it("转交和控制台下载只走网页登录入口;一次性下载地址不看身份;MCP 有 download_app", async () => {
       const { service, publish } = setup();
       const { version } = await publish(dave);
