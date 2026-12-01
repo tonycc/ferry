@@ -12,6 +12,7 @@ export const router = createRouter({
     { path: "/certificate", component: () => import("./views/Certificate.vue"), meta: { title: "证书" } },
     { path: "/users", component: () => import("./views/Users.vue"), meta: { title: "人员" } },
     { path: "/departments", component: () => import("./views/Departments.vue"), meta: { title: "部门" } },
+    { path: "/dingtalk", component: () => import("./views/DingTalk.vue"), meta: { title: "钉钉" } },
     { path: "/:rest(.*)*", redirect: "/apps" },
   ],
 });

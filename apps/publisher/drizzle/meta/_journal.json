@@ -141,6 +141,13 @@
       "when": 1796111331898,
       "tag": "0019_org_dingtalk_missing",
       "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1796139187513,
+      "tag": "0020_dingtalk_settings",
+      "breakpoints": true
     }
   ]
 }

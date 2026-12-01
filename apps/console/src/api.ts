@@ -172,6 +172,7 @@ export type AuditAction =
   | "department.delete"
   | "department.managers"
   | "org.sync"
+  | "dingtalk.config"
   | "setup.selfcheck"
   | "setup.complete"
   | "certificate.install";
@@ -229,6 +230,8 @@ export interface AdminDepartment {
 
 /** 钉钉通讯录同步的状态;没开同步时 AdminOrg.dingtalk 为 null */
 export interface DingTalkStatus {
+  /** false:配置了凭据,但同步暂停了或还没开启(到“钉钉”页开启) */
+  enabled: boolean;
   running: boolean;
   lastRunAt: string | null;
   lastAppliedAt: string | null;
@@ -245,6 +248,59 @@ export interface DingTalkStatus {
   /** 上次同步在钉钉里没取到的人:下次同步还没有就标记离职 */
   missingOnceIds: string[];
 }
+
+/** 钉钉配置页(任务 3.10) */
+export interface DingTalkSettingsView {
+  /** page:页面上保存的凭据;env:服务配置(.env)里的;none:没有配置 */
+  mode: "page" | "env" | "none";
+  appKey: string | null;
+  enabled: boolean;
+  syncMinutes: number;
+  /** 服务设置了 SECRETS_KEY,能在页面上保存凭据 */
+  canSave: boolean;
+  envConfigured: boolean;
+  /** 当前凭据最近一次预览的时间(24 小时内有效) */
+  previewedAt: string | null;
+  updatedAt: string | null;
+  /** 上一次同步的结果;没有配置时为 null */
+  status: {
+    running: boolean;
+    lastRunAt?: string;
+    lastAppliedAt?: string;
+    result?: "applied" | "rejected" | "failed";
+    message?: string;
+  } | null;
+}
+
+export type DingTalkConnection =
+  | { ok: true; rootName: string; subDepartments: number; sampled: number; withMobile: number }
+  | { ok: false; error: string };
+
+export type DingTalkPreviewKey =
+  | "joined"
+  | "linkedUsers"
+  | "unmatchedUsers"
+  | "missingOnce"
+  | "departed"
+  | "returned"
+  | "keptFixedAdmins"
+  | "loginConflicts"
+  | "createdDepartments"
+  | "linkedDepartments"
+  | "removedDepartments"
+  | "releasedDepartments"
+  | "unmatchedDepartments";
+
+export type DingTalkPreview =
+  | {
+      ok: true;
+      departments: number;
+      active: number;
+      lists: Record<DingTalkPreviewKey, { count: number; items: { id: string; name: string }[] }>;
+      renamedLinks: { id: string; from: string; to: string }[];
+      canEnable: boolean;
+    }
+  | { ok: false; problems: string[] };
 
 export interface AdminOrg {
   dingtalk: DingTalkStatus | null;

@@ -4,6 +4,7 @@ import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
 import { MAX_MANAGERS, type Organization } from "../org/service";
 import type { DingTalkSync } from "../org/dingtalk-sync";
+import type { DingTalkSettings } from "../dingtalk/settings";
 import { UserError } from "../errors";
 import { readCookies, requireSameOrigin, SESSION_COOKIE, sessionUserFrom, type IdentityResolver } from "../identity";
 import { LOGIN_PAGE } from "./pages";
@@ -13,6 +14,8 @@ const loginBody = z.object({ account: z.string().min(1).max(100), password: z.st
 const changeInitialBody = z.object({ ticket: z.string().min(1).max(200), newPassword: z.string().max(200) });
 const changeBody = z.object({ currentPassword: z.string().max(200), newPassword: z.string().max(200) });
 const tokenBody = z.object({ label: z.string().max(60).default("") });
+const dingtalkCredentialsBody = z.object({ appKey: z.string().max(500), appSecret: z.string().max(1000) });
+const dingtalkIntervalBody = z.object({ syncMinutes: z.number().int() });
 const departmentBody = z.object({ name: z.string().max(200), parentId: z.string().max(200).nullable() });
 const personBody = z.object({
   name: z.string().max(200),
@@ -45,6 +48,7 @@ export function registerAuthRoutes(
   gateway?: Gateway,
   organization?: Organization,
   dingtalk?: DingTalkSync,
+  dingtalkSettings?: DingTalkSettings,
 ): void {
   const cookie = (value: string, maxAgeSeconds: number) =>
     [
@@ -133,11 +137,14 @@ export function registerAuthRoutes(
     app.get("/api/admin/org", async (req) => {
       await admin(req);
       const [view, statuses] = await Promise.all([organization.view(), auth.passwordStatuses()]);
-      const status = dingtalk?.status();
+      // 没传钉钉配置(测试)时,有同步任务就算配置了
+      const status = dingtalk && (dingtalkSettings ? dingtalkSettings.configured() : true) ? dingtalk.status() : undefined;
       return {
         // 开了钉钉同步时有:上次同步的结果,以及要管理员处理的人员和部门(只给 ID,名称在下面的列表里)
         dingtalk: status
           ? {
+              // 配置了但暂停或还没开启时为 false:人员、部门页不显示“立即同步”
+              enabled: dingtalkSettings ? dingtalkSettings.syncEnabled() : true,
               running: status.running,
               lastRunAt: status.lastRunAt ?? null,
               lastAppliedAt: status.lastAppliedAt ?? null,
@@ -170,8 +177,57 @@ export function registerAuthRoutes(
       /** 立即同步一次(不等定时);返回同步后的状态 */
       app.post("/api/admin/org/sync", async (req) => {
         await admin(req);
+        if (dingtalkSettings && !dingtalkSettings.syncEnabled()) throw new UserError("invalid_input", "钉钉同步没有开启,到“钉钉”页开启");
         const status = await dingtalk.run();
         return { result: status.result ?? null, message: status.message ?? null };
+      });
+    }
+
+    if (dingtalk && dingtalkSettings) {
+      // ---- 钉钉配置(任务 3.10):只有平台管理员能用,只认网页登录 ----
+      const settings = dingtalkSettings;
+      const view = () => ({ ...settings.view(), status: settings.configured() ? dingtalk.status() : null });
+
+      app.get("/api/admin/dingtalk", async (req) => {
+        await admin(req);
+        return view();
+      });
+      /** 保存或替换凭据:保存后同步回到未开启,要重新预览 */
+      app.post("/api/admin/dingtalk/credentials", async (req) => {
+        const user = await admin(req);
+        await settings.saveCredentials(user.id, dingtalkCredentialsBody.parse(req.body));
+        return view();
+      });
+      /** 测试连接:body 带凭据时测还没保存的凭据,不带时测当前的 */
+      app.post("/api/admin/dingtalk/test", async (req) => {
+        await admin(req);
+        const body = dingtalkCredentialsBody.partial().parse(req.body ?? {});
+        return settings.test(body.appKey && body.appSecret ? { appKey: body.appKey, appSecret: body.appSecret } : undefined);
+      });
+      /** 预览同步:只读钉钉、算一遍合并结果,不写组织架构 */
+      app.post("/api/admin/dingtalk/preview", async (req) => {
+        await admin(req);
+        return { preview: await settings.preview(), settings: view() };
+      });
+      app.post("/api/admin/dingtalk/enable", async (req) => {
+        const user = await admin(req);
+        await settings.enable(user.id);
+        return view();
+      });
+      app.post("/api/admin/dingtalk/pause", async (req) => {
+        const user = await admin(req);
+        await settings.pause(user.id);
+        return view();
+      });
+      app.post("/api/admin/dingtalk/interval", async (req) => {
+        const user = await admin(req);
+        await settings.setSyncMinutes(user.id, dingtalkIntervalBody.parse(req.body).syncMinutes);
+        return view();
+      });
+      app.post("/api/admin/dingtalk/clear", async (req) => {
+        const user = await admin(req);
+        await settings.clear(user.id);
+        return view();
       });
     }
 

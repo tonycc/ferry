@@ -13,6 +13,7 @@ const emit = defineEmits<{ synced: [] }>();
 const syncing = ref(false);
 
 const tag = computed<[TagType, string]>(() => {
+  if (!props.status.enabled) return ["warning", "钉钉同步未开启"];
   if (props.status.running || syncing.value) return ["primary", "钉钉同步中"];
   switch (props.status.result) {
     case "applied":
@@ -56,7 +57,8 @@ async function syncNow() {
   <span class="sync-bar" :title="title">
     <StatusTag :type="tag[0]" :pulse="status.running || syncing">{{ tag[1] }}</StatusTag>
     <span v-if="status.lastAppliedAt" class="status-note">{{ relativeTime(status.lastAppliedAt) }}</span>
-    <el-button :icon="Refresh" :loading="syncing || status.running" @click="syncNow">立即同步</el-button>
+    <el-button v-if="status.enabled" :icon="Refresh" :loading="syncing || status.running" @click="syncNow">立即同步</el-button>
+    <router-link v-else to="/dingtalk" class="status-note">到“钉钉”页开启</router-link>
   </span>
 </template>
 

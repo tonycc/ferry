@@ -10,6 +10,8 @@ import { MemoryAuditStore, type AuditStore } from "../audit/store";
 import { PostgresAuditStore } from "../db/postgres-audit-store";
 import { MemorySetupStore, type SetupStore } from "../setup/store";
 import { PostgresSetupStore } from "../db/postgres-setup-store";
+import { MemoryDingTalkSettingsStore, type DingTalkSettingsStore } from "../dingtalk/store";
+import { PostgresDingTalkSettingsStore } from "../db/postgres-dingtalk-settings-store";
 
 /**
  * 让同一组测试分别跑在内存存储和 PostgreSQL 存储上。
@@ -34,6 +36,8 @@ export interface StoreCase {
   createAudit(): AuditStore;
   /** 返回一个指向当前数据的设置向导存储 */
   createSetup(): SetupStore;
+  /** 返回一个指向当前数据的钉钉配置存储 */
+  createDingTalk(): DingTalkSettingsStore;
   /** 在 afterAll 里调用 */
   close(): Promise<void>;
 }
@@ -53,6 +57,7 @@ function memoryCase(): StoreCase {
   let auth = new MemoryAuthStore();
   let audit = new MemoryAuditStore();
   let setup = new MemorySetupStore();
+  let dingtalk = new MemoryDingTalkSettingsStore();
   return {
     name: "内存",
     init: async () => {},
@@ -61,12 +66,14 @@ function memoryCase(): StoreCase {
       auth = new MemoryAuthStore();
       audit = new MemoryAuditStore();
       setup = new MemorySetupStore();
+      dingtalk = new MemoryDingTalkSettingsStore();
     },
     create: () => new MemoryStore(),
     createOrg: () => org,
     createAuth: () => auth,
     createAudit: () => audit,
     createSetup: () => setup,
+    createDingTalk: () => dingtalk,
     close: async () => {},
   };
 }
@@ -85,13 +92,14 @@ function postgresCase(adminUrl: string, dbName: string): StoreCase {
       database = await openDatabase(testUrl.toString());
     },
     async reset() {
-      await requireDb().db.execute(sql`TRUNCATE audit_events, app_secrets, uploads, releases, apps, org_users, org_departments, user_passwords, sessions, personal_tokens, instance_settings, setup_sessions RESTART IDENTITY CASCADE`);
+      await requireDb().db.execute(sql`TRUNCATE audit_events, app_secrets, uploads, releases, apps, org_users, org_departments, user_passwords, sessions, personal_tokens, instance_settings, setup_sessions, dingtalk_settings RESTART IDENTITY CASCADE`);
     },
     create: () => new PostgresStore(requireDb().db),
     createOrg: () => new PostgresOrgStore(requireDb().db),
     createAuth: () => new PostgresAuthStore(requireDb().db),
     createAudit: () => new PostgresAuditStore(requireDb().db),
     createSetup: () => new PostgresSetupStore(requireDb().db),
+    createDingTalk: () => new PostgresDingTalkSettingsStore(requireDb().db),
     async close() {
       await database?.close();
     },

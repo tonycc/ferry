@@ -31,19 +31,42 @@ interface Logger {
 export class DingTalkSync {
   private running: Promise<DingTalkSyncStatus> | undefined;
   private state: DingTalkSyncStatus = { running: false };
+  /** 上一次开始同步的时间(定时同步据此判断是否到时间了) */
+  private lastStartedAt = 0;
+  private readonly source: () => ContactsSource | undefined;
 
   constructor(
-    private readonly source: ContactsSource,
+    /** 传函数时每次同步前现取:控制台“钉钉”页换了凭据后,下一次同步就用新的 */
+    source: ContactsSource | (() => ContactsSource | undefined),
     private readonly organization: Organization,
     private readonly alerts: Pick<Alerts, "jobStatus">,
     private readonly log: Logger = { info: (m) => console.log(m), error: (m) => console.error(m) },
-  ) {}
+  ) {
+    this.source = typeof source === "function" ? source : () => source;
+  }
+
+  /** 换了凭据或清除配置后调用:上一次的结果属于旧凭据,不再显示 */
+  reset(): void {
+    this.state = { running: false };
+    this.lastStartedAt = 0;
+  }
+
+  /** 定时调用:距上一次开始同步已过 intervalMs 就同步一次。firstDelayMs 是启动后第一次同步前等多久 */
+  tick(intervalMs: number, now = Date.now()): void {
+    if (this.running || now - this.lastStartedAt < intervalMs) return;
+    void this.run();
+  }
+
+  /** 启动时调用:第一次同步推迟到 delayMs 之后(钉钉建议定时任务避开整点高峰) */
+  delayFirstRun(intervalMs: number, delayMs: number, now = Date.now()): void {
+    this.lastStartedAt = now - intervalMs + delayMs;
+  }
 
   status(): DingTalkSyncStatus {
     return { ...this.state, running: !!this.running };
   }
 
-  /** 同步一次。上一次还没结束时返回那一次的结果 */
+  /** 同步一次(不管是否到时间)。上一次还没结束时返回那一次的结果 */
   run(): Promise<DingTalkSyncStatus> {
     this.running ??= this.sync().finally(() => {
       this.running = undefined;
@@ -54,8 +77,14 @@ export class DingTalkSync {
   private async sync(): Promise<DingTalkSyncStatus> {
     const job = "钉钉通讯录同步";
     let step = "取钉钉通讯录";
+    this.lastStartedAt = Date.now();
+    const source = this.source();
+    if (!source) {
+      this.state = { ...this.state, result: "failed", message: "没有配置钉钉应用凭据" };
+      return this.status();
+    }
     try {
-      const contacts = await this.source.fetch();
+      const contacts = await source.fetch();
       step = "把通讯录写进 Ferry";
       const outcome = await this.organization.syncContacts(contacts);
       const at = new Date().toISOString();

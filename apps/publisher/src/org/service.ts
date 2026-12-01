@@ -3,7 +3,7 @@ import type { MemoryDirectory } from "../adapters/directory";
 import type { AuditAction } from "../audit/store";
 import type { AuditLog } from "../audit/log";
 import { UserError } from "../errors";
-import { hasChanges, mergeContacts, type Contacts, type MergeReport } from "./dingtalk";
+import { hasChanges, mergeContacts, type Contacts, type MergeReport, type MergeResult } from "./dingtalk";
 import { loginKeys, normalizeMobile, validateSnapshot, type OrgDepartment, type OrgSnapshot, type OrgUser } from "./snapshot";
 import { EMPTY_ORG, type OrgStore } from "./store";
 
@@ -48,7 +48,7 @@ export interface OrganizationOptions {
    * 开了钉钉通讯录同步:对应上钉钉的部门(名称、上级、删除)和人员(资料、离职、恢复)控制台上不能改,
    * 要在钉钉里改。没对应上的照常在控制台维护;管理员身份、部门负责人始终在控制台设
    */
-  dingtalkSync?: boolean;
+  dingtalkSync?: boolean | (() => boolean);
 }
 
 /** 钉钉同步一次的结果 */
@@ -424,9 +424,25 @@ export class Organization {
     this.directory.replace(next);
   }
 
+  /**
+   * 预览:用数据库里最新的组织架构和钉钉通讯录算一遍合并结果,不写库、不作废任何凭据(任务 3.10 的“预览同步”)。
+   * names 是合并前后所有人员和部门的 ID → 名称
+   */
+  async previewContacts(contacts: Contacts): Promise<{ result: MergeResult; names: Record<string, string> }> {
+    const current = (await this.store.load()) ?? EMPTY_ORG;
+    const result = mergeContacts(current, contacts, { fixedAdmins: this.options.fixedAdmins });
+    const names: Record<string, string> = {};
+    for (const org of result.ok ? [current, result.snapshot] : [current]) {
+      for (const u of org.users) names[u.id] = u.name;
+      for (const d of org.departments) names[d.id] = d.name;
+    }
+    return { result, names };
+  }
+
   /** 开了钉钉同步时,对应上钉钉的部门和人员不能在控制台上改 */
   private consoleOwned(row: { dingtalkId?: string; name: string }, kind: "部门" | "人员"): void {
-    if (this.options.dingtalkSync && row.dingtalkId) {
+    const sync = this.options.dingtalkSync;
+    if ((typeof sync === "function" ? sync() : sync) && row.dingtalkId) {
       throw new UserError("invalid_input", `${row.name} 是从钉钉同步来的${kind},请在钉钉里修改,下次同步后生效`);
     }
   }

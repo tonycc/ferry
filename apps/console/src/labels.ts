@@ -129,6 +129,7 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "department.delete": "删除部门",
   "department.managers": "设置部门负责人",
   "org.sync": "钉钉同步",
+  "dingtalk.config": "钉钉配置",
   "setup.selfcheck": "初始化自检",
   "setup.complete": "完成初始化",
   "certificate.install": "安装证书",
@@ -206,6 +207,23 @@ export function auditDetail(e: AuditEvent): string {
           ? `,不再是 ${d.managedDepartments.map(String).join("、")} 的负责人`
           : "")
       );
+    case "dingtalk.config": {
+      const key = d.appKey ? `(Client ID ${String(d.appKey)})` : "";
+      switch (d.change) {
+        case "credentials":
+          return `${d.fromAppKey ? "替换" : "保存"}了凭据${key}${d.paused ? ",同步已停下,要重新预览后开启" : ""}`;
+        case "enable":
+          return `开启同步${key}`;
+        case "pause":
+          return `暂停同步${key}`;
+        case "interval":
+          return `同步周期改为 ${String(d.syncMinutes)} 分钟`;
+        case "clear":
+          return `清除了页面上的配置${key}${d.fallbackToEnv ? ",改用服务配置里的凭据" : ""}`;
+        default:
+          return "";
+      }
+    }
     case "org.sync": {
       const names = (key: string, label: string) => {
         const list = Array.isArray(d[key]) ? (d[key] as unknown[]).map(String) : [];

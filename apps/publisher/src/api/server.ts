@@ -17,6 +17,7 @@ import { type HostFilterOptions, registerHostFilter } from "./host-filter";
 import { registerSetupGate, registerSetupRoutes, type SetupRouteOptions } from "./setup-routes";
 import type { Gateway } from "../gateway/gateway";
 import type { DingTalkSync } from "../org/dingtalk-sync";
+import type { DingTalkSettings } from "../dingtalk/settings";
 import type { Organization } from "../org/service";
 
 const prepareBody = z.object({ name: z.string() });
@@ -52,7 +53,7 @@ export interface ServerOptions {
   consoleDir?: string;
   maxArchiveBytes: number;
   /** 密码登录和个人令牌;不传时只有开发用的请求头身份 */
-  auth?: { service: AuthService; directory: Directory; routes: AuthRouteOptions; organization?: Organization; dingtalk?: DingTalkSync };
+  auth?: { service: AuthService; directory: Directory; routes: AuthRouteOptions; organization?: Organization; dingtalk?: DingTalkSync; dingtalkSettings?: DingTalkSettings };
   /** 登录网关;不传时没有 /authz 和 /auth/app */
   gateway?: Gateway;
   /** 设置向导和未初始化模式;不传时视为已初始化(测试和旧的调用方式) */
@@ -135,8 +136,8 @@ export function buildServer(
   registerConsole(app, options.consoleDir);
 
   if (options.auth) {
-    const { service: auth, directory, routes, organization, dingtalk } = options.auth;
-    registerAuthRoutes(app, auth, identity, directory, routes, options.gateway, organization, dingtalk);
+    const { service: auth, directory, routes, organization, dingtalk, dingtalkSettings } = options.auth;
+    registerAuthRoutes(app, auth, identity, directory, routes, options.gateway, organization, dingtalk, dingtalkSettings);
   }
 
   // ---- 给“我的应用”网页用的 REST 接口,与 MCP 工具一一对应 ----
