@@ -137,6 +137,8 @@ export interface AdminAppView extends AppView {
   ownerName: string;
   /** false:负责人已离职,应用要转交给别人 */
   ownerActive: boolean;
+  /** 负责人当前所属的部门 ID */
+  departments: string[];
   departmentNames: string[];
   createdAt: string;
   unpublishedAt?: string;
