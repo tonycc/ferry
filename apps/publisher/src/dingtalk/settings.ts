@@ -233,6 +233,8 @@ export class DingTalkSettings {
   async preview(): Promise<PreviewResult> {
     const credentials = this.credentials();
     if (!credentials) throw new UserError("invalid_input", "还没有配置钉钉应用凭据");
+    // 取数可能要几十秒;期间换了凭据的话,这次预览不算数
+    const version = this.record?.credentialsVersion;
     let contacts;
     try {
       contacts = await this.clientFor(credentials).fetch();
@@ -241,13 +243,13 @@ export class DingTalkSettings {
     }
     const { result, names } = await this.options.organization.previewContacts(contacts);
     if (!result.ok) return { ok: false, problems: result.problems };
-    if (this.record) {
-      const version = this.record.credentialsVersion;
+    if (this.record && version !== undefined && this.record.credentialsVersion === version) {
       const record = { ...this.record, previewedVersion: version, previewedAt: this.now() };
       await this.options.store.save(record);
       this.record = record;
     }
-    return summarize(result.report, names, this.mode() === "page" && !this.record!.enabled);
+    const stillCurrent = this.mode() === "page" && this.record!.credentialsVersion === version;
+    return summarize(result.report, names, stillCurrent && !this.record!.enabled);
   }
 
   /** 开启同步(只对页面上保存的凭据):要求 24 小时内对当前凭据预览过。开启后立即同步一次 */

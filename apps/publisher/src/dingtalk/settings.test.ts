@@ -33,7 +33,9 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
   });
   afterAll(() => c.close());
 
-  async function setup(opts: { env?: Partial<DingTalkEnvConfig>; box?: SecretBox | null; fetchFails?: boolean; data?: Contacts } = {}) {
+  async function setup(
+    opts: { env?: Partial<DingTalkEnvConfig>; box?: SecretBox | null; fetchFails?: boolean; data?: Contacts; fetchGate?: () => Promise<void> } = {},
+  ) {
     const orgStore = new MemoryOrgStore();
     await orgStore.update(() => ({
       departments: [{ id: "local:d-root", parentId: null, name: "示例公司" }],
@@ -62,6 +64,7 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
           clients.push(credentials);
           return {
             fetch: async () => {
+              await opts.fetchGate?.();
               if (opts.fetchFails) throw new Error("连不上钉钉");
               return structuredClone(opts.data ?? contacts);
             },
@@ -154,6 +157,26 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
       ["dingtalk.config", "credentials"],
       ["dingtalk.config", "enable"],
     ]);
+  });
+
+  it("预览取数期间换了凭据:这次预览不算数,新凭据仍要重新预览", async () => {
+    let release!: () => void;
+    let gated = true;
+    const { settings } = await setup({
+      fetchGate: () => (gated ? new Promise<void>((r) => (release = r)) : Promise.resolve()),
+    });
+    await settings.saveCredentials("local:u-admin", { appKey: "old", appSecret: "s" });
+    const running = settings.preview();
+    await new Promise((r) => setTimeout(r, 0));
+    await settings.saveCredentials("local:u-admin", { appKey: "new", appSecret: "s2" });
+    release();
+    const result = await running;
+    expect(result).toMatchObject({ ok: true, canEnable: false });
+    expect(settings.view().previewedAt).toBeNull();
+    await expect(settings.enable("local:u-admin")).rejects.toThrow("先预览");
+    gated = false;
+    await settings.preview();
+    await settings.enable("local:u-admin");
   });
 
   it("预览有问题或取不到数据时不能开启", async () => {

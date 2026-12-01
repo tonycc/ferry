@@ -243,6 +243,23 @@ describe("mergeContacts:之后的同步", () => {
 });
 
 describe("mergeContacts:数据有问题时整份不应用", () => {
+  it("换成别的企业的凭据(userid 一半以上都对不上)时整份不应用;同一个企业换掉少数人不受影响", () => {
+    const synced = merged(trialOrg(), contacts()).snapshot;
+    const other: Contacts = {
+      departments: [{ id: "1", parentId: null, name: "别的公司" }],
+      users: [
+        { id: "x1", name: "X1", mobile: "13700000001", departmentIds: ["1"] },
+        { id: "x2", name: "X2", mobile: "13700000002", departmentIds: ["1"] },
+        { id: "x3", name: "X3", mobile: "13700000003", departmentIds: ["1"] },
+      ],
+    };
+    const r = mergeContacts(synced, other, options);
+    expect(r.ok ? [] : r.problems.join()).toContain("不是同一个企业");
+    const c = contacts();
+    c.users = c.users.filter((u) => u.id !== "bob01");
+    expect(mergeContacts(synced, c, options).ok).toBe(true);
+  });
+
   const problems = (current: OrgSnapshot, c: Contacts) => {
     const r = mergeContacts(current, c, options);
     return r.ok ? [] : r.problems;
@@ -268,14 +285,9 @@ describe("mergeContacts:数据有问题时整份不应用", () => {
     expect(problems(once, c).join()).toContain("减少过多");
   });
 
-  it("部门结构不对、没有人员、最上级部门换了", () => {
+  it("部门结构不对、没有人员", () => {
     expect(problems(trialOrg(), contacts({ users: [] })).join()).toContain("没有返回任何人员");
     expect(problems(trialOrg(), contacts({ departments: [{ id: "2", parentId: "1", name: "x" }] })).join()).toContain("最上级部门");
-    const synced = merged(trialOrg(), contacts()).snapshot;
-    const c = contacts();
-    c.departments = c.departments.map((d) => (d.id === "1" ? { ...d, id: "100" } : d.parentId === "1" ? { ...d, parentId: "100" } : d));
-    c.users = c.users.map((u) => ({ ...u, departmentIds: u.departmentIds.map((id) => (id === "1" ? "100" : id)) }));
-    expect(problems(synced, c).join()).toContain("不是同一个");
   });
 });
 
