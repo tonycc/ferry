@@ -88,7 +88,7 @@ export const MISSES_BEFORE_DEPARTURE = 2;
 const MAX_DROP = 10;
 
 export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options: MergeOptions): MergeResult {
-  const problems = checkContacts(contacts);
+  const problems = [...checkContacts(contacts), ...sameTenant(current, contacts)];
   if (problems.length > 0) return { ok: false, problems };
 
   const org = structuredClone(current);
@@ -125,12 +125,8 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
   const root = org.departments.find((d) => d.parentId === null);
   for (const dt of breadthFirst(contacts.departments)) {
     let department = departmentByLink.get(dt.id);
-    if (!department && dt.parentId === null && root) {
-      if (root.dingtalkId && root.dingtalkId !== dt.id) {
-        return { ok: false, problems: ["钉钉的最上级部门和上次同步的不是同一个,可能换了企业的应用凭据"] };
-      }
-      department = root;
-    }
+    // 钉钉的最上级部门 ID 对所有企业都是 1,所以这里不能用来判断是不是同一个企业(见下面的 sameTenant)
+    if (!department && dt.parentId === null && root) department = root;
     if (!department && dt.parentId !== null) {
       const parent = dtToFerry.get(dt.parentId);
       department = org.departments.find((d) => !d.dingtalkId && !claimed.has(d) && d.parentId === parent && d.name === dt.name);
@@ -297,6 +293,33 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
   problems.push(...validateSnapshot(org));
   if (problems.length > 0) return { ok: false, problems };
   return { ok: true, snapshot: org, report };
+}
+
+/** 第一次同步前,控制台建的在职人员至少这么多时,才要求有人按手机号对应上 */
+const TAKEOVER_CHECK_MIN = 3;
+
+const WRONG_TENANT = "看起来不是同一个企业,可能换了别的企业的应用凭据。如果确实要换企业,先清除钉钉配置、处理好现有人员后再配置";
+
+/**
+ * 是不是同一个企业(钉钉的 userid 在同一个企业里不会变)。换成别的企业的凭据
+ * (.env 里填错、清除页面配置后改用 .env)时整份不应用,免得把别的企业的人全导进来:
+ * - 同步过的在职人员有 3 人以上:这次一半以上要还在;1 到 2 人:至少要有 1 人还在。
+ * - 还没同步过、控制台建的在职人员(有手机号的)有 3 人以上:至少要有 1 人的手机号在钉钉里。
+ *   只有第一个管理员这种情况不检查:他的手机号不一定和钉钉里的一样
+ */
+function sameTenant(current: OrgSnapshot, contacts: Contacts): string[] {
+  const linked = current.users.filter((u) => u.active && u.dingtalkId);
+  if (linked.length > 0) {
+    const ids = new Set(contacts.users.map((u) => u.id));
+    const present = linked.filter((u) => ids.has(u.dingtalkId!)).length;
+    const enough = linked.length >= 3 ? present * 2 >= linked.length : present >= 1;
+    return enough ? [] : [`上次同步过的 ${linked.length} 名在职人员,这次只有 ${present} 名还在钉钉里:${WRONG_TENANT}`];
+  }
+  const local = current.users.filter((u) => u.active && u.mobile);
+  if (local.length < TAKEOVER_CHECK_MIN) return [];
+  const mobiles = new Set(contacts.users.flatMap((u) => (u.mobile?.trim() ? [normalizeMobile(u.mobile)] : [])));
+  if (local.some((u) => mobiles.has(normalizeMobile(u.mobile!)))) return [];
+  return [`控制台里的 ${local.length} 名在职人员,没有一个人的手机号在钉钉里:${WRONG_TENANT}`];
 }
 
 /** 取到的通讯录本身的检查 */

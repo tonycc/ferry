@@ -28,7 +28,9 @@ import { PostgresOrgStore } from "./db/postgres-org-store";
 import { MemoryOrgStore, type OrgStore } from "./org/store";
 import { Organization } from "./org/service";
 import { DingTalkSync } from "./org/dingtalk-sync";
-import { DingTalkContacts } from "./adapters/dingtalk-contacts";
+import { DingTalkSettings } from "./dingtalk/settings";
+import { MemoryDingTalkSettingsStore, type DingTalkSettingsStore } from "./dingtalk/store";
+import { PostgresDingTalkSettingsStore } from "./db/postgres-dingtalk-settings-store";
 import { MemoryStore, type Store } from "./workflow/store";
 import { SecretBox } from "./secrets";
 import { PostgresSetupStore } from "./db/postgres-setup-store";
@@ -65,6 +67,7 @@ let orgStore: OrgStore = new MemoryOrgStore();
 let authStore: AuthStore = new MemoryAuthStore();
 let auditStore: AuditStore = new MemoryAuditStore();
 let setupStore: SetupStore = new MemorySetupStore();
+let dingtalkStore: DingTalkSettingsStore = new MemoryDingTalkSettingsStore();
 if (config.DATABASE_URL) {
   // 启动时自动执行尚未执行的数据库迁移
   const database = await openDatabase(config.DATABASE_URL);
@@ -73,6 +76,7 @@ if (config.DATABASE_URL) {
   authStore = new PostgresAuthStore(database.db);
   auditStore = new PostgresAuditStore(database.db);
   setupStore = new PostgresSetupStore(database.db);
+  dingtalkStore = new PostgresDingTalkSettingsStore(database.db);
 } else {
   notices.warn("未设置 DATABASE_URL:内存存储,重启后数据丢失", "未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
   store = new MemoryStore();
@@ -206,11 +210,12 @@ const allowedOrigins = new Set([
 if (publicUrl.hostname === "127.0.0.1") allowedOrigins.add(publicUrl.origin.replace("127.0.0.1", "localhost"));
 const auth = new AuthService(authStore, directory, { sessionTtlMs: config.SESSION_DAYS * 24 * 3600_000 }, audit);
 // 人员和部门:启动时从数据库读进内存,之后每分钟重读一次(命令行建的管理员不用重启就能登录)
-const dingtalkEnabled = !!(config.DINGTALK_APP_KEY?.trim() && config.DINGTALK_APP_SECRET?.trim());
+// 钉钉配置在下面建好;配置了凭据时,从钉钉来的人员和部门在控制台上只读
+let dingtalkSettings: DingTalkSettings | undefined;
 const organization = new Organization(orgStore, directory, audit, {
   fixedAdmins: adminIds,
   revokeAccess: async (userId) => void (await auth.endAccess(userId)),
-  dingtalkSync: dingtalkEnabled,
+  dingtalkSync: () => dingtalkSettings?.configured() ?? false,
 });
 await organization.reload();
 await auth.reloadPasswordEpochs();
@@ -218,23 +223,26 @@ setInterval(() => {
   void organization.reload().catch((err: Error) => console.error(`重新读取组织架构失败: ${err.message}`));
   void auth.reloadPasswordEpochs().catch((err: Error) => console.error(`重新读取密码状态失败: ${err.message}`));
 }, 60_000).unref();
-// 钉钉通讯录同步(任务 3.9):启动后先同步一次,之后按 DINGTALK_SYNC_MINUTES 定时同步。
-// 钉钉建议定时任务避开整点高峰,所以第一次推迟 2 分钟
-const dingtalk = dingtalkEnabled
-  ? new DingTalkSync(
-      new DingTalkContacts({
-        appKey: config.DINGTALK_APP_KEY!.trim(),
-        appSecret: config.DINGTALK_APP_SECRET!.trim(),
-        apiUrl: config.DINGTALK_API_URL,
-        tokenUrl: config.DINGTALK_TOKEN_URL,
-      }),
-      organization,
-      alerts,
-    )
-  : undefined;
-if (dingtalk && instance.initialized) {
-  setTimeout(() => void dingtalk.run(), 120_000).unref();
-  setInterval(() => void dingtalk.run(), config.DINGTALK_SYNC_MINUTES * 60_000).unref();
+// 钉钉通讯录同步(任务 3.9、3.10):凭据在控制台“钉钉”页配置(没有时用 DINGTALK_APP_KEY、DINGTALK_APP_SECRET)。
+// 每分钟检查一次,开着且到了同步周期就同步;启动后第一次推迟 2 分钟(钉钉建议定时任务避开整点高峰)
+const dingtalk = new DingTalkSync(() => dingtalkSettings?.source(), organization, alerts);
+dingtalkSettings = new DingTalkSettings({
+  store: dingtalkStore,
+  box: secretBox,
+  env: { appKey: config.DINGTALK_APP_KEY, appSecret: config.DINGTALK_APP_SECRET, syncMinutes: config.DINGTALK_SYNC_MINUTES },
+  organization,
+  sync: dingtalk,
+  audit,
+  apiUrl: config.DINGTALK_API_URL,
+  tokenUrl: config.DINGTALK_TOKEN_URL,
+});
+await dingtalkSettings.init();
+if (instance.initialized) {
+  const settings = dingtalkSettings;
+  dingtalk.delayFirstRun(settings.syncMinutes() * 60_000, 120_000);
+  setInterval(() => {
+    if (settings.syncEnabled()) dingtalk.tick(settings.syncMinutes() * 60_000);
+  }, 60_000).unref();
 }
 // 第一个管理员怎么登录:用数据库时用命令行建(pnpm set-password <手机号> --name <姓名>);
 // 内存存储(本地临时试用)时命令行连不上,组织架构是空的就建一个管理员,初始密码打印在这里
@@ -297,6 +305,7 @@ const server = buildServer(service, identity, {
     directory,
     organization,
     dingtalk,
+    dingtalkSettings,
     routes: { allowedOrigins, secureCookie: publicUrl.protocol === "https:" },
   },
   hosts: {

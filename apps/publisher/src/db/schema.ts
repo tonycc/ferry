@@ -209,6 +209,27 @@ export const instanceSettings = pgTable(
   (t) => [check("instance_settings_single_row", sql`${t.id} = 1`)],
 );
 
+/**
+ * 钉钉配置(任务 3.10,单行,id 固定为 1):在控制台“钉钉”页填写。没有这一行时用环境变量 DINGTALK_APP_KEY、DINGTALK_APP_SECRET。
+ * Client Secret 用 SECRETS_KEY 加密(secrets.ts 的 SecretBox),保存后不再返回
+ */
+export const dingtalkSettings = pgTable(
+  "dingtalk_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    appKey: text("app_key").notNull(),
+    appSecret: text("app_secret").notNull(),
+    /** 每次换凭据加一;预览记下预览时的版本,开启同步要求两者一致 */
+    credentialsVersion: integer("credentials_version").notNull().default(1),
+    enabled: boolean("enabled").notNull().default(false),
+    syncMinutes: integer("sync_minutes").notNull().default(60),
+    previewedVersion: integer("previewed_version"),
+    previewedAt: timestamp("previewed_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("dingtalk_settings_single_row", sql`${t.id} = 1`)],
+);
+
 /** 设置向导的会话:只存 cookie 令牌的哈希。存在数据库里,向导中途 Ferry 重启后仍然有效 */
 export const setupSessions = pgTable("setup_sessions", {
   tokenHash: text("token_hash").primaryKey(),

@@ -5,6 +5,17 @@ export interface ContactsSource {
   fetch(): Promise<Contacts>;
 }
 
+/** “测试连接”的结果:只调几次接口,看凭据、权限范围和手机号权限是否都对 */
+export interface ConnectionCheck {
+  /** 最上级部门(dept_id 1)的名称,就是企业名称 */
+  rootName: string;
+  /** 最上级部门下面的直属子部门数 */
+  subDepartments: number;
+  /** 抽查的人数(最上级部门的直属成员,没有时取第一个子部门),和其中有手机号的人数 */
+  sampled: number;
+  withMobile: number;
+}
+
 export interface DingTalkOptions {
   /** 钉钉开发者后台的 Client ID(原 AppKey)和 Client Secret(原 AppSecret) */
   appKey: string;
@@ -106,6 +117,27 @@ export class DingTalkContacts implements ContactsSource {
       }
     }
     return { departments, users: [...users.values()] };
+  }
+
+  /**
+   * 测试连接:取 accessToken、读最上级部门和它的子部门、抽查一页人员。
+   * 凭据不对、权限范围不含最上级部门时抛出错误(信息里不带密钥)
+   */
+  async check(): Promise<ConnectionCheck> {
+    const root = await this.call<{ name?: string }>("/topapi/v2/department/get", { dept_id: Number(ROOT) });
+    const sub = await this.call<{ dept_id_list?: (number | string)[] }>("/topapi/v2/department/listsubid", { dept_id: Number(ROOT) });
+    const subIds = (sub.dept_id_list ?? []).map(String);
+    let page = await this.call<UserPage>("/topapi/v2/user/list", { dept_id: Number(ROOT), cursor: 0, size: PAGE_SIZE, contain_access_limit: true });
+    if ((page.list ?? []).length === 0 && subIds[0]) {
+      page = await this.call<UserPage>("/topapi/v2/user/list", { dept_id: Number(subIds[0]), cursor: 0, size: PAGE_SIZE, contain_access_limit: true });
+    }
+    const list = page.list ?? [];
+    return {
+      rootName: root.name?.trim() || "(没有名称)",
+      subDepartments: subIds.length,
+      sampled: list.length,
+      withMobile: list.filter((u) => u.mobile?.trim()).length,
+    };
   }
 
   /** 调一个旧版服务端接口,返回 result。限流时等 1 秒重试,accessToken 失效时重新取一次 */
