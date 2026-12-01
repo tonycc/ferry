@@ -48,6 +48,7 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
     let now = new Date("2026-12-01T10:00:00Z");
     const runs: number[] = [];
     let resets = 0;
+    let cancels = 0;
     const clients: { appKey: string; appSecret: string }[] = [];
     const store = storeCase.createDingTalk();
     const box = opts.box === null ? undefined : (opts.box ?? SecretBox.random());
@@ -57,7 +58,7 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
         box,
         env: { syncMinutes: 60, ...opts.env },
         organization,
-        sync: { run: async () => (runs.push(1), { running: false }), reset: () => void resets++ },
+        sync: { run: async () => (runs.push(1), { running: false }), reset: () => void resets++, cancel: () => void cancels++ },
         audit,
         now: () => now,
         client: (credentials) => {
@@ -87,6 +88,7 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
       orgStore,
       actions,
       resets: () => resets,
+      cancels: () => cancels,
       advance: (ms: number) => void (now = new Date(now.getTime() + ms)),
     };
   }
@@ -206,13 +208,14 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
   });
 
   it("暂停后 24 小时内恢复不用重新预览;暂停期间仍算配置了(从钉钉来的仍然只读)", async () => {
-    const { settings, advance } = await setup();
+    const { settings, advance, cancels } = await setup();
     await settings.saveCredentials("local:u-admin", { appKey: "k", appSecret: "s" });
     await settings.preview();
     await settings.enable("local:u-admin");
     advance(PREVIEW_TTL_MS - 1000);
     await settings.pause("local:u-admin");
     expect(settings.syncEnabled()).toBe(false);
+    expect(cancels()).toBe(1);
     expect(settings.configured()).toBe(true);
     advance(3600_000);
     await settings.enable("local:u-admin");
@@ -248,7 +251,9 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
     const first = await setup();
     await first.settings.saveCredentials("local:u-admin", { appKey: "k", appSecret: "s" });
     const other = await setup({ box: SecretBox.random() });
-    expect(other.settings.source()).toBeUndefined();
+    // 同步任务拿到错误后按失败处理并告警,不能当成“没有配置”悄悄跳过
+    expect(() => other.settings.source()).toThrow("重新填写");
+    await expect(other.settings.preview()).rejects.toThrow("重新填写");
     expect(await other.settings.test()).toMatchObject({ ok: false, error: expect.stringContaining("重新填写") });
   });
 });

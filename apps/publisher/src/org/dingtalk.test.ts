@@ -243,6 +243,32 @@ describe("mergeContacts:之后的同步", () => {
 });
 
 describe("mergeContacts:数据有问题时整份不应用", () => {
+  it("同步过的只有 1 到 2 人时:一个都不在就整份不应用", () => {
+    const small: OrgSnapshot = {
+      departments: [{ id: "local:d-root", parentId: null, name: "示例公司", dingtalkId: "1" }],
+      users: [
+        { id: "local:u-a", name: "A", active: true, departmentIds: ["local:d-root"], mobile: "13800000001", dingtalkId: "a" },
+        { id: "local:u-b", name: "B", active: true, departmentIds: ["local:d-root"], mobile: "13800000002", dingtalkId: "b" },
+      ],
+    };
+    const other: Contacts = { departments: [{ id: "1", parentId: null, name: "别的公司" }], users: [{ id: "x", name: "X", mobile: "13700000001", departmentIds: ["1"] }] };
+    const r = mergeContacts(small, other, options);
+    expect(r.ok ? [] : r.problems.join()).toContain("不是同一个企业");
+    const same: Contacts = { ...other, users: [...other.users, { id: "a", name: "A", mobile: "13800000001", departmentIds: ["1"] }] };
+    expect(mergeContacts(small, same, options).ok).toBe(true);
+  });
+
+  it("第一次同步:控制台建的 3 人以上没有一个手机号在钉钉里就整份不应用;只有第一个管理员时不检查", () => {
+    const other: Contacts = {
+      departments: [{ id: "1", parentId: null, name: "别的公司" }],
+      users: [{ id: "x", name: "X", mobile: "13700000001", departmentIds: ["1"] }],
+    };
+    const r = mergeContacts(trialOrg(), other, options);
+    expect(r.ok ? [] : r.problems.join()).toContain("没有一个人的手机号在钉钉里");
+    const onlyAdmin: OrgSnapshot = { departments: trialOrg().departments.slice(0, 1), users: trialOrg().users.slice(0, 1).map((u) => ({ ...u, departmentIds: ["local:d-root"] })) };
+    expect(mergeContacts(onlyAdmin, other, options).ok).toBe(true);
+  });
+
   it("换成别的企业的凭据(userid 一半以上都对不上)时整份不应用;同一个企业换掉少数人不受影响", () => {
     const synced = merged(trialOrg(), contacts()).snapshot;
     const other: Contacts = {
@@ -416,6 +442,60 @@ describe.each(storeCases("ferry_test_dingtalk"))("Organization 和钉钉同步:$
     await organization.reload();
     return { organization };
   }
+});
+
+describe("DingTalkSync:解不开凭据、暂停时的处理", () => {
+  async function org() {
+    const orgStore = new (await import("./store")).MemoryOrgStore();
+    await orgStore.update(() => trialOrg());
+    const directory = new MemoryDirectory();
+    const organization = new Organization(orgStore, directory, new AuditLog(new MemoryAuditStore(), directory), { fixedAdmins: new Set() });
+    return { orgStore, organization };
+  }
+
+  it("取凭据出错(解不开保存的 Secret)时按失败处理并告警", async () => {
+    const { organization } = await org();
+    const alerts: [string, string | undefined][] = [];
+    const sync = new DingTalkSync(
+      () => {
+        throw new Error("解不开页面上保存的钉钉 Client Secret,请到控制台“钉钉”页重新填写");
+      },
+      organization,
+      { jobStatus: async (job, error) => void alerts.push([job, error]) },
+      { info: () => {}, error: () => {} },
+    );
+    const status = await sync.run();
+    expect(status.result).toBe("failed");
+    expect(alerts).toEqual([["钉钉通讯录同步", expect.stringContaining("重新填写")]]);
+  });
+
+  it("没有配置时什么都不做、不告警", async () => {
+    const { organization } = await org();
+    const alerts: unknown[] = [];
+    const sync = new DingTalkSync(() => undefined, organization, { jobStatus: async (...a) => void alerts.push(a) }, { info: () => {}, error: () => {} });
+    expect((await sync.run()).result).toBeUndefined();
+    expect(alerts).toEqual([]);
+  });
+
+  it("取数期间暂停或换了凭据:取到的数据不写进去", async () => {
+    const { orgStore, organization } = await org();
+    let release!: () => void;
+    const source = { fetch: () => new Promise<Contacts>((r) => (release = () => r(contacts()))) };
+    const sync = new DingTalkSync(source, organization, { jobStatus: async () => {} }, { info: () => {}, error: () => {} });
+    const before = await orgStore.load();
+    const running = sync.run();
+    await new Promise((r) => setTimeout(r, 0));
+    sync.cancel();
+    release();
+    const status = await running;
+    expect(status.result).toBeUndefined();
+    expect(await orgStore.load()).toEqual(before);
+    // 下一次照常
+    const next = sync.run();
+    await new Promise((r) => setTimeout(r, 0));
+    release();
+    expect((await next).result).toBe("applied");
+  });
 });
 
 describe("DingTalkSync", () => {

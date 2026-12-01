@@ -29,7 +29,7 @@ export interface DingTalkSettingsOptions {
   box?: SecretBox;
   env: DingTalkEnvConfig;
   organization: Pick<Organization, "previewContacts">;
-  sync: Pick<DingTalkSync, "run" | "reset">;
+  sync: Pick<DingTalkSync, "run" | "reset" | "cancel">;
   audit: AuditLog;
   /** 创建钉钉客户端;测试时换成假的 */
   client?: (credentials: { appKey: string; appSecret: string }) => ContactsSource & { check(): Promise<ConnectionCheck> };
@@ -154,14 +154,13 @@ export class DingTalkSettings {
     return this.record?.syncMinutes ?? this.options.env.syncMinutes;
   }
 
-  /** 当前凭据对应的通讯录来源;没配置或解密失败时为 undefined */
+  /**
+   * 当前凭据对应的通讯录来源;没配置时为 undefined。解不开保存的 Secret 时抛出错误:
+   * 同步任务按失败处理并告警,不能悄悄停掉(离职就没人处理了)
+   */
   source(): ContactsSource | undefined {
-    try {
-      const credentials = this.credentials();
-      return credentials && this.clientFor(credentials);
-    } catch {
-      return undefined;
-    }
+    const credentials = this.credentials();
+    return credentials && this.clientFor(credentials);
   }
 
   view(): DingTalkSettingsView {
@@ -231,7 +230,12 @@ export class DingTalkSettings {
    * 数据没有问题时记下“当前凭据已预览”,24 小时内可以开启同步
    */
   async preview(): Promise<PreviewResult> {
-    const credentials = this.credentials();
+    let credentials;
+    try {
+      credentials = this.credentials();
+    } catch (err) {
+      throw new UserError("invalid_input", (err as Error).message);
+    }
     if (!credentials) throw new UserError("invalid_input", "还没有配置钉钉应用凭据");
     // 取数可能要几十秒;期间换了凭据的话,这次预览不算数
     const version = this.record?.credentialsVersion;
@@ -267,6 +271,8 @@ export class DingTalkSettings {
     if (!record.enabled) return;
     // 凭据没变,暂停后 24 小时内恢复不要求重新预览
     await this.update(actorId, { enabled: false, previewedVersion: record.credentialsVersion, previewedAt: this.now() }, { change: "pause" });
+    // 正在跑的那次也作废:暂停后不应该再有改动
+    this.options.sync.cancel();
   }
 
   async setSyncMinutes(actorId: string, minutes: number): Promise<void> {
@@ -321,7 +327,7 @@ export class DingTalkSettings {
     try {
       return { appKey: this.record!.appKey, appSecret: box.decrypt(SECRET_SCOPE[0], SECRET_SCOPE[1], this.record!.appSecret) };
     } catch {
-      throw new Error("解不开页面上保存的钉钉 Client Secret(SECRETS_KEY 可能被改过),请重新填写");
+      throw new Error("解不开页面上保存的钉钉 Client Secret(SECRETS_KEY 可能被改过),请到控制台“钉钉”页重新填写");
     }
   }
 
