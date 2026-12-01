@@ -55,6 +55,11 @@ function merged(current: OrgSnapshot, c: Contacts, opts: MergeOptions = options)
   return result;
 }
 
+/** 同一份通讯录连续同步两次(第二次才会标记离职) */
+function mergedTwice(current: OrgSnapshot, c: Contacts, opts: MergeOptions = options) {
+  return merged(merged(current, c, opts).snapshot, c, opts);
+}
+
 const user = (org: OrgSnapshot, id: string) => org.users.find((u) => u.id === id)!;
 const dept = (org: OrgSnapshot, id: string) => org.departments.find((d) => d.id === id);
 
@@ -137,14 +142,29 @@ describe("mergeContacts:之后的同步", () => {
     expect(report.updatedDepartments).toEqual(["dingtalk:d-4"]);
   });
 
-  it("钉钉里没了的人标记离职:取消管理员和部门负责人,保留部门", () => {
+  it("钉钉里第一次没取到先不离职;连续两次没有才标记离职:取消管理员和部门负责人,保留部门", () => {
     const c = contacts();
     c.users = c.users.filter((u) => u.id !== "bob01");
-    const { snapshot, report } = merged(synced(), c);
+    const once = merged(synced(), c);
+    expect(once.report.departed).toEqual([]);
+    expect(once.report.missingOnce).toEqual(["local:u-bob"]);
+    expect(user(once.snapshot, "local:u-bob")).toMatchObject({ active: true, isAdmin: true, dingtalkMissing: 1 });
+    const { snapshot, report } = merged(once.snapshot, c);
     expect(report.departed).toEqual(["local:u-bob"]);
     expect(user(snapshot, "local:u-bob")).toMatchObject({ active: false, departmentIds: ["local:d-fin"] });
     expect(user(snapshot, "local:u-bob").isAdmin).toBeUndefined();
     expect(dept(snapshot, "local:d-fin")?.managerIds).toBeUndefined();
+    expect(user(snapshot, "local:u-bob").dingtalkMissing).toBeUndefined();
+  });
+
+  it("没取到一次后又取到了:计数清零,不离职", () => {
+    const c = contacts();
+    c.users = c.users.filter((u) => u.id !== "bob01");
+    const once = merged(synced(), c).snapshot;
+    const back = merged(once, contacts());
+    expect(user(back.snapshot, "local:u-bob")).toMatchObject({ active: true });
+    expect(user(back.snapshot, "local:u-bob").dingtalkMissing).toBeUndefined();
+    expect(merged(back.snapshot, c).report.departed).toEqual([]);
   });
 
   it("ADMIN_USERS 里的人钉钉里没了也不标记离职", () => {
@@ -158,7 +178,7 @@ describe("mergeContacts:之后的同步", () => {
   it("离职的人回到钉钉:允许时恢复在职,不允许时先保持离职", () => {
     const c = contacts();
     c.users = c.users.filter((u) => u.id !== "bob01");
-    const left = merged(synced(), c).snapshot;
+    const left = mergedTwice(synced(), c).snapshot;
     const back = merged(left, contacts(), { ...options, canReturn: () => false });
     expect(user(back.snapshot, "local:u-bob").active).toBe(false);
     expect(back.report.returnDeferred).toEqual(["local:u-bob"]);
@@ -182,7 +202,13 @@ describe("mergeContacts:之后的同步", () => {
     const c = contacts();
     c.departments = c.departments.filter((d) => d.id !== "4");
     c.users = c.users.filter((u) => u.id !== "alice01");
-    const { snapshot, report } = merged(base, c);
+    // 第一次:Alice 待离职,应付组只有她在用,先原样留着(不改为控制台管理)
+    const once = merged(base, c);
+    expect(once.report.removedDepartments).toEqual([]);
+    expect(once.report.releasedDepartments).toEqual([]);
+    expect(dept(once.snapshot, "dingtalk:d-4")?.dingtalkId).toBe("4");
+    // 第二次:Alice 离职,应付组删除
+    const { snapshot, report } = merged(once.snapshot, c);
     expect(report.removedDepartments).toEqual(["dingtalk:d-4"]);
     expect(dept(snapshot, "dingtalk:d-4")).toBeUndefined();
     expect(user(snapshot, "local:u-alice")).toMatchObject({ active: false, departmentIds: [] });
@@ -196,6 +222,11 @@ describe("mergeContacts:之后的同步", () => {
     const second = merged(withLee, c2);
     expect(second.report.releasedDepartments).toEqual(["local:d-sales"]);
     expect(dept(second.snapshot, "local:d-sales")?.dingtalkId).toBeUndefined();
+    // 改为控制台管理的部门这次就列为“本地”
+    expect(second.report.unmatchedDepartments).toContain("local:d-sales");
+    // 待离职的 Carol 下次离职后,还挂在留下来的销售部上(不像被删掉的部门那样去掉)
+    const third = merged(second.snapshot, c2);
+    expect(user(third.snapshot, "dingtalk:u-carol01")).toMatchObject({ active: false, departmentIds: ["local:d-sales"] });
   });
 
   it("钉钉人员的手机号和控制台建的在职人员重复时,这个字段不写入", () => {
@@ -231,8 +262,10 @@ describe("mergeContacts:数据有问题时整份不应用", () => {
       big.users.push({ id: `local:u-${i}`, name: `U${i}`, active: true, departmentIds: ["local:d-root"], mobile: `1380000${String(1000 + i)}` });
       if (i < 40) c.users.push({ id: `u${i}`, name: `U${i}`, mobile: `1380000${String(1000 + i)}`, departmentIds: ["1"] });
     }
-    const first = merged(big, { departments: contacts().departments, users: [...c.users, ...big.users.slice(40).map((u, i) => ({ id: `x${i}`, name: u.name, mobile: u.mobile, departmentIds: ["1"] }))] }).snapshot;
-    expect(problems(first, c).join()).toContain("减少过多");
+    const first = mergedTwice(big, { departments: contacts().departments, users: [...c.users, ...big.users.slice(40).map((u, i) => ({ id: `x${i}`, name: u.name, mobile: u.mobile, departmentIds: ["1"] }))] }).snapshot;
+    // 第一次没取到的 20 人只是待离职,在职人数不变;第二次才会骤减,整份不应用
+    const once = merged(first, c).snapshot;
+    expect(problems(once, c).join()).toContain("减少过多");
   });
 
   it("部门结构不对、没有人员、最上级部门换了", () => {
@@ -300,6 +333,9 @@ describe.each(storeCases("ferry_test_dingtalk"))("Organization 和钉钉同步:$
     const withoutBob = contacts();
     withoutBob.users = withoutBob.users.filter((u) => u.id !== "bob01");
     await organization.syncContacts(withoutBob);
+    expect(revoked).toEqual([]);
+    expect(await directory.isActive("local:u-bob")).toBe(true);
+    await organization.syncContacts(withoutBob);
     expect(revoked).toEqual(["local:u-bob"]);
     expect(await directory.isActive("local:u-bob")).toBe(false);
     await organization.syncContacts(contacts());
@@ -312,6 +348,7 @@ describe.each(storeCases("ferry_test_dingtalk"))("Organization 和钉钉同步:$
     await organization.syncContacts(contacts());
     const withoutBob = contacts();
     withoutBob.users = withoutBob.users.filter((u) => u.id !== "bob01");
+    await organization.syncContacts(withoutBob);
     const left = await organization.syncContacts(withoutBob);
     expect(left.status === "applied" && left.revokeFailures).toBe(1);
     expect(await directory.isActive("local:u-bob")).toBe(false);
@@ -480,5 +517,44 @@ describe("DingTalkContacts", () => {
 
     const badKey = fakeDingTalk({ "/v1.0/oauth2/accessToken": () => ({ code: "invalidClientIdOrSecret", message: "无效" }) });
     await expect(client(badKey.fetchImpl).fetch()).rejects.toThrow("invalidClientIdOrSecret");
+  });
+});
+
+describe("组织架构换进内存的顺序", () => {
+  it("先提交的写入晚一步完成时,不会把后提交的新数据盖掉", async () => {
+    // 回调按调用顺序执行(像持锁的数据库),但第一次写入完成得比第二次晚
+    let data = trialOrg();
+    let calls = 0;
+    const store = {
+      load: async () => structuredClone(data),
+      update: async (change: (current: OrgSnapshot) => OrgSnapshot) => {
+        const next = change(structuredClone(data));
+        data = structuredClone(next);
+        const delay = ++calls === 1 ? 30 : 0;
+        await new Promise((r) => setTimeout(r, delay));
+        return structuredClone(next);
+      },
+    };
+    const directory = new MemoryDirectory();
+    const organization = new Organization(store, directory, new AuditLog(new MemoryAuditStore(), directory), { fixedAdmins: new Set() });
+    await organization.reload();
+    await Promise.all([
+      organization.createDepartment("local:u-admin", { name: "一组", parentId: "local:d-root" }),
+      organization.createDepartment("local:u-admin", { name: "二组", parentId: "local:d-root" }),
+    ]);
+    const names = (await directory.listDepartments()).map((d) => d.name);
+    expect(names).toEqual(expect.arrayContaining(["一组", "二组"]));
+  });
+});
+
+describe("DingTalkSync 的出错提示", () => {
+  it("写进 Ferry 出错时说明不是钉钉的问题", async () => {
+    const organization = { syncContacts: async () => { throw new Error("数据库连接断开"); } } as unknown as Organization;
+    const alerts: (string | undefined)[] = [];
+    const sync = new DingTalkSync({ fetch: async () => contacts() }, organization, { jobStatus: async (_job, error) => void alerts.push(error) }, { info: () => {}, error: () => {} });
+    const status = await sync.run();
+    expect(status.result).toBe("failed");
+    expect(status.message).toContain("不是钉钉的问题");
+    expect(alerts[0]).toContain("数据库连接断开");
   });
 });

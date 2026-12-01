@@ -124,6 +124,8 @@ export const orgUsers = pgTable("org_users", {
   isAdmin: boolean("is_admin").notNull().default(false),
   /** 对应的钉钉用户 ID(userid);为空表示控制台建的,不归钉钉同步管 */
   dingtalkId: text("dingtalk_id").unique(),
+  /** 连续几次同步没在钉钉里取到;到 2 次标记离职 */
+  dingtalkMissing: integer("dingtalk_missing").notNull().default(0),
 });
 
 /** 登录密码(手机号 + 密码登录):只存 scrypt 哈希;must_change 表示管理员生成的初始密码,登录后必须先改 */

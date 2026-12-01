@@ -25,6 +25,7 @@ const sync = ref<DingTalkStatus | null>(null);
 const onlyUnmatched = ref(false);
 const unmatched = computed(() => new Set(sync.value?.unmatchedUserIds ?? []));
 const conflicts = computed(() => new Set(sync.value?.loginConflictIds ?? []));
+const missing = computed(() => new Set(sync.value?.missingOnceIds ?? []));
 /** 开了钉钉同步时,从钉钉来的人资料、离职、恢复都在钉钉里改 */
 const locked = (u: AdminUser) => !!sync.value && u.dingtalk;
 const LOCKED_TIP = "从钉钉同步来的人员，请在钉钉里修改，下次同步后生效";
@@ -355,6 +356,14 @@ onMounted(() => void load());
                     title="控制台建的人，钉钉里没有手机号相同的人。核对手机号（改对后下次同步会对应上），或者标记离职；外部人员可以留着"
                   >
                     钉钉里找不到
+                  </StatusTag>
+                  <StatusTag
+                    v-if="missing.has(row.id)"
+                    type="danger"
+                    class="tag"
+                    title="上次同步在钉钉里没取到这个人。下次同步还没有就标记离职；如果他还在职，检查钉钉应用的通讯录权限范围（隐藏部门、企业账号）"
+                  >
+                    下次同步离职
                   </StatusTag>
                   <StatusTag v-if="conflicts.has(row.id)" type="warning" class="tag" title="钉钉里的手机号或工号和别的在职人员重复，这一项没有写入">
                     账号重复

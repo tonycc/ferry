@@ -53,8 +53,10 @@ export class DingTalkSync {
 
   private async sync(): Promise<DingTalkSyncStatus> {
     const job = "钉钉通讯录同步";
+    let step = "取钉钉通讯录";
     try {
       const contacts = await this.source.fetch();
+      step = "把通讯录写进 Ferry";
       const outcome = await this.organization.syncContacts(contacts);
       const at = new Date().toISOString();
       if (outcome.status === "rejected") {
@@ -68,7 +70,8 @@ export class DingTalkSync {
       this.state = { running: false, lastRunAt: at, lastAppliedAt: at, result: "applied", report: r };
       this.log.info(
         `${job}完成:${r.departments} 个部门,${r.active} 名在职;新加入 ${r.joined.length} 人,离职 ${r.departed.length} 人,` +
-          `恢复在职 ${r.returned.length} 人,对应上控制台建的 ${r.linkedUsers.length} 人;` +
+          `恢复在职 ${r.returned.length} 人,对应上控制台建的 ${r.linkedUsers.length} 人,` +
+          `${r.missingOnce.length} 人这次没取到(下次还没有就标记离职);` +
           `控制台建的在职人员里有 ${r.unmatchedUsers.length} 人在钉钉里找不到`,
       );
       await this.alerts.jobStatus(job);
@@ -78,7 +81,11 @@ export class DingTalkSync {
       );
       return this.status();
     } catch (err) {
-      const message = `没有取到钉钉通讯录,继续使用现有数据:${(err as Error).message}`;
+      // 分清是钉钉的问题还是 Ferry 自己(如数据库)的问题,管理员才知道去查哪里
+      const message =
+        step === "取钉钉通讯录"
+          ? `没有取到钉钉通讯录,继续使用现有数据:${(err as Error).message}`
+          : `取到了钉钉通讯录,但写进 Ferry 时出错(不是钉钉的问题),继续使用现有数据:${(err as Error).message}`;
       this.state = { ...this.state, lastRunAt: new Date().toISOString(), result: "failed", message };
       this.log.error(`${job}:${message}`);
       await this.alerts.jobStatus(job, message);
@@ -91,6 +98,7 @@ export class DingTalkSync {
 function attention(r: MergeReport, revokeFailures: number): string {
   const items: string[] = [];
   if (r.unmatchedUsers.length) items.push(`${r.unmatchedUsers.length} 名控制台建的在职人员在钉钉里找不到(到人员页核对手机号,或标记离职)`);
+  if (r.missingOnce.length) items.push(`${r.missingOnce.length} 人这次在钉钉里没取到,下次同步还没有就标记离职(如果他们还在职,检查钉钉应用的通讯录权限范围)`);
   if (r.keptFixedAdmins.length) items.push(`${r.keptFixedAdmins.length} 名 ADMIN_USERS 里的管理员在钉钉里找不到,没有标记离职`);
   if (r.loginConflicts.length) items.push(`${r.loginConflicts.length} 名钉钉人员的手机号或工号和别的在职人员重复,没有写入`);
   if (r.returnDeferred.length) items.push(`${r.returnDeferred.length} 名回到钉钉的人旧凭据没作废成功,暂未恢复在职`);

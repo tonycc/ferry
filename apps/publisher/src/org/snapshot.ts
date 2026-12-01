@@ -31,6 +31,8 @@ export interface OrgUser {
   isAdmin?: boolean;
   /** 对应的钉钉用户 ID。有值时姓名、手机号、工号、部门、在职状态由钉钉同步维护,控制台上不能改 */
   dingtalkId?: string;
+  /** 已对应钉钉的在职人员,连续几次同步没在钉钉里取到(到 2 次标记离职);取到后清零 */
+  dingtalkMissing?: number;
 }
 
 export interface OrgSnapshot {

@@ -59,6 +59,8 @@ export interface MergeReport {
   updatedDepartments: string[];
   /** 第一次按手机号对应上、但姓名和钉钉里不一样的人(“旧名 → 新名”):手机号录错会对应到别人身上,请管理员核对 */
   renamedLinks: { id: string; from: string; to: string }[];
+  /** 这次在钉钉里没取到、但上次还在的人:先不标记离职,下次同步还没有才标记(防止接口偶尔漏人就把人踢出去) */
+  missingOnce: string[];
   /** 这次标记离职、恢复在职的人 */
   departed: string[];
   returned: string[];
@@ -81,6 +83,8 @@ export type MergeResult = { ok: true; snapshot: OrgSnapshot; report: MergeReport
 
 /** 在职人数、钉钉部门数一次减少超过这个比例且超过 MAX_DROP 个时,更可能是接口或权限出了问题,整次不应用 */
 const DROP_RATIO = 0.2;
+/** 连续几次同步都没在钉钉里取到才标记离职 */
+export const MISSES_BEFORE_DEPARTURE = 2;
 const MAX_DROP = 10;
 
 export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options: MergeOptions): MergeResult {
@@ -98,6 +102,7 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     updatedUsers: [],
     updatedDepartments: [],
     renamedLinks: [],
+    missingOnce: [],
     departed: [],
     returned: [],
     returnDeferred: [],
@@ -145,7 +150,6 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
   }
   // 钉钉里删掉的部门先记下,等人员处理完再看还有没有人在用
   const removing = new Set(org.departments.filter((d) => d.dingtalkId && !claimed.has(d)).map((d) => d.id));
-  for (const d of org.departments) if (!d.dingtalkId) report.unmatchedDepartments.push(d.id);
 
   // ---- 人员 ----
   const userByLink = new Map(org.users.flatMap((u) => (u.dingtalkId ? [[u.dingtalkId, u] as const] : [])));
@@ -176,6 +180,7 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     }
     seen.add(user);
     user.dingtalkId = dt.id;
+    delete user.dingtalkMissing;
     user.name = dt.name;
     setField(user, "mobile", mobile);
     setField(user, "jobNumber", dt.jobNumber?.trim() || undefined);
@@ -189,10 +194,15 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
       report.unmatchedUsers.push(user.id);
     } else if (options.fixedAdmins.has(user.id)) {
       report.keptFixedAdmins.push(user.id);
+    } else if ((user.dingtalkMissing ?? 0) + 1 < MISSES_BEFORE_DEPARTURE) {
+      // 第一次没取到:可能是接口偶尔漏了人,先记下,下次同步还没有再标记离职
+      user.dingtalkMissing = (user.dingtalkMissing ?? 0) + 1;
+      report.missingOnce.push(user.id);
     } else {
-      // 钉钉里没有了:离职。和控制台上标记离职一样,取消管理员身份和部门负责人;所属部门留着(下面再去掉被删的部门)
+      // 连续两次没有:离职。和控制台上标记离职一样,取消管理员身份和部门负责人;所属部门留着(下面再去掉被删的部门)
       user.active = false;
       delete user.isAdmin;
+      delete user.dingtalkMissing;
       report.departed.push(user.id);
     }
   }
@@ -203,19 +213,34 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     if (d.managerIds.length === 0) delete d.managerIds;
   }
 
-  // ---- 钉钉里删掉的部门:离职的人不再挂在上面;还有在职的人或留下来的下级部门在用的,改为控制台管理 ----
-  for (const u of org.users) if (!u.active) u.departmentIds = u.departmentIds.filter((id) => !removing.has(id));
-  let changed = true;
+  // ---- 钉钉里删掉的部门 ----
+  // 还有在职的人(不算这次没取到、待离职的人)或留下来的下级部门在用的,改为控制台管理(released);
+  // 只有待离职的人在用的,这次先原样留着(deferred),等他们下次离职后再删,免得留下一个没人的“本地”部门;
+  // 其余删除,离职的人不再挂在上面
+  const pending = new Set(report.missingOnce);
   const released = new Set<string>();
+  const deferred = new Set<string>();
+  const kept = (id: string) => !removing.has(id) || released.has(id);
+  let changed = true;
   while (changed) {
     changed = false;
     for (const id of removing) {
       if (released.has(id)) continue;
-      const used =
-        org.users.some((u) => u.active && u.departmentIds.includes(id)) ||
-        org.departments.some((d) => d.parentId === id && (!removing.has(d.id) || released.has(d.id)));
-      if (used) {
+      const usedNow =
+        org.users.some((u) => u.active && !pending.has(u.id) && u.departmentIds.includes(id)) ||
+        org.departments.some((d) => d.parentId === id && kept(d.id));
+      if (usedNow) {
         released.add(id);
+        deferred.delete(id);
+        changed = true;
+        continue;
+      }
+      if (deferred.has(id)) continue;
+      const usedByPending =
+        org.users.some((u) => pending.has(u.id) && u.departmentIds.includes(id)) ||
+        org.departments.some((d) => d.parentId === id && deferred.has(d.id));
+      if (usedByPending) {
+        deferred.add(id);
         changed = true;
       }
     }
@@ -225,9 +250,12 @@ export function mergeContacts(current: OrgSnapshot, contacts: Contacts, options:
     delete d.dingtalkId;
     report.releasedDepartments.push(d.id);
   }
-  report.removedDepartments = [...removing].filter((id) => !released.has(id));
+  report.removedDepartments = [...removing].filter((id) => !released.has(id) && !deferred.has(id));
   const removed = new Set(report.removedDepartments);
   org.departments = org.departments.filter((d) => !removed.has(d.id));
+  for (const u of org.users) if (!u.active) u.departmentIds = u.departmentIds.filter((id) => !removed.has(id));
+  // 控制台管理的部门(包括这次刚改为控制台管理的),在控制台上标出来
+  for (const d of org.departments) if (!d.dingtalkId) report.unmatchedDepartments.push(d.id);
 
   // ---- 登录账号重复:同步前就用着这个手机号或工号的在职人员留着它,其余的按 ID 顺序先到先得;
   // 没拿到的钉钉人员这个字段这次不写。每次结果一样,不会两个人轮流拿到 ----

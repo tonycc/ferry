@@ -1,0 +1,1 @@
+ALTER TABLE "org_users" ADD COLUMN "dingtalk_missing" integer DEFAULT 0 NOT NULL;

@@ -73,6 +73,12 @@ export class Organization {
   private readonly newId: (kind: "user" | "department") => string;
   /** 每次修改后加一:定时重读时如果中途有修改,丢掉读到的旧数据,免得把刚做的修改换回去 */
   private generation = 0;
+  /**
+   * 写入的顺序号:在 store.update 的回调里(持有锁、按提交顺序执行)分配。两次写入几乎同时完成时,
+   * 只让后提交的那份换进内存,免得先提交的旧数据在后面换进来、把新的盖掉(要等下一次 reload 才恢复)
+   */
+  private writeSeq = 0;
+  private appliedSeq = 0;
   /** 钉钉同步标记离职后作废凭据失败的人,下次同步时重试(重启后丢失也不要紧:离职的人本来就不能登录、令牌也不认) */
   private pendingRevoke = new Set<string>();
 
@@ -361,8 +367,10 @@ export class Organization {
 
     let merged!: { report: MergeReport; snapshot: OrgSnapshot };
     let next: OrgSnapshot;
+    let seq = 0;
     try {
       next = await this.store.update((org) => {
+        seq = ++this.writeSeq;
         const result = mergeContacts(org, contacts, { fixedAdmins, canReturn: (id) => cleared.has(id) });
         if (!result.ok) throw new SyncRejected(result.problems);
         merged = result;
@@ -372,8 +380,7 @@ export class Organization {
       if (err instanceof SyncRejected) return { status: "rejected", problems: err.problems };
       throw err;
     }
-    this.generation++;
-    this.directory.replace(next);
+    this.applyWrite(seq, next);
 
     const { report } = merged;
     const names: Record<string, string> = {};
@@ -409,6 +416,14 @@ export class Organization {
     return { status: "applied", report, names, revokeFailures };
   }
 
+  /** 写入提交后换进内存;比已经换进去的更早提交的写入不再换 */
+  private applyWrite(seq: number, next: OrgSnapshot): void {
+    this.generation++;
+    if (seq < this.appliedSeq) return;
+    this.appliedSeq = seq;
+    this.directory.replace(next);
+  }
+
   /** 开了钉钉同步时,对应上钉钉的部门和人员不能在控制台上改 */
   private consoleOwned(row: { dingtalkId?: string; name: string }, kind: "部门" | "人员"): void {
     if (this.options.dingtalkSync && row.dingtalkId) {
@@ -425,14 +440,15 @@ export class Organization {
     apply: (org: OrgSnapshot) => { action: AuditAction; detail: Record<string, unknown> } | undefined,
   ): Promise<void> {
     let record: { action: AuditAction; detail: Record<string, unknown> } | undefined;
+    let seq = 0;
     const next = await this.store.update((org) => {
+      seq = ++this.writeSeq;
       record = apply(org);
       const problems = validateSnapshot(org);
       if (problems.length > 0) throw new UserError("invalid_input", `组织架构检查没通过:${problems[0]}`);
       return org;
     });
-    this.generation++;
-    this.directory.replace(next);
+    this.applyWrite(seq, next);
     if (record) await this.audit.record(actorId, record.action, undefined, record.detail);
   }
 }

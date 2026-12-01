@@ -26,8 +26,8 @@ const PAGE_SIZE = 100;
 /** 限流(应用维度 90018、全局 90002)和系统繁忙(-1):等 1 秒重试 */
 const RETRYABLE = new Set([90018, 90002, -1]);
 const MAX_RETRIES = 3;
-/** accessToken 失效或不合法 */
-const BAD_TOKEN = new Set([40014, 42001, 88]);
+/** accessToken 不合法(40014)或过期(42001);别的错误码文档里没写明是 token 的问题,不在这里重试 */
+const BAD_TOKEN = new Set([40014, 42001]);
 const TIMEOUT_MS = 20_000;
 
 /**

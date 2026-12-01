@@ -163,7 +163,7 @@ chmod 600 .env
 | `DOKPLOY_API_KEY` | Dokploy 管理页面 → 个人设置里生成 |
 | `POSTGRES_PASSWORD`、`GATEWAY_SECRET`、`SECRETS_KEY` | 各运行一次 `openssl rand -hex 32` |
 | `ADMIN_USERS` | 可以不填。固定的平台管理员(用户 ID,逗号分隔),控制台上不能取消;其余管理员在控制台“人员”页设置 |
-| `DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET` | 生产环境必填(试用时可以不填)。钉钉开发者后台企业内部应用的 Client ID、Client Secret;应用要有通讯录部门信息读、部门成员读和“企业员工手机号信息”权限。填了之后人员和部门以钉钉为准,每小时同步一次(`DINGTALK_SYNC_MINUTES`),控制台“人员”页可以立即同步。第一次同步时,控制台已有的人按手机号对应、部门按“同一上级下同名”对应,ID 不变;对不上的会标出来 |
+| `DINGTALK_APP_KEY`、`DINGTALK_APP_SECRET` | 生产环境必填(试用时可以不填)。钉钉开发者后台企业内部应用的 Client ID、Client Secret;应用要有通讯录部门信息读、部门成员读和“企业员工手机号信息”权限。填了之后人员和部门以钉钉为准,每小时同步一次(`DINGTALK_SYNC_MINUTES`),控制台“人员”页可以立即同步。钉钉里连续两次同步都没有的人才标记离职,所以离职最晚两个同步周期后生效。第一次同步时,控制台已有的人按手机号对应、部门按“同一上级下同名”对应,ID 不变;对不上的会标出来 |
 
 #### 先用 HTTP(证书还没办下来时)
 

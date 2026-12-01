@@ -242,6 +242,8 @@ export interface DingTalkStatus {
   loginConflictIds: string[];
   /** 钉钉里找不到、但在 ADMIN_USERS 里没有标记离职的人 */
   keptFixedAdminIds: string[];
+  /** 上次同步在钉钉里没取到的人:下次同步还没有就标记离职 */
+  missingOnceIds: string[];
 }
 
 export interface AdminOrg {

@@ -39,6 +39,7 @@ export class PostgresOrgStore implements OrgStore {
             mobile: u.mobile ?? null,
             isAdmin: u.isAdmin ?? false,
             dingtalkId: u.dingtalkId ?? null,
+            dingtalkMissing: u.dingtalkMissing ?? 0,
           })),
         );
       }
@@ -70,6 +71,7 @@ async function read(db: Db | Tx): Promise<OrgSnapshot | undefined> {
       ...(u.mobile ? { mobile: u.mobile } : {}),
       ...(u.isAdmin ? { isAdmin: true } : {}),
       ...(u.dingtalkId ? { dingtalkId: u.dingtalkId } : {}),
+      ...(u.dingtalkMissing ? { dingtalkMissing: u.dingtalkMissing } : {}),
     })),
   };
 }

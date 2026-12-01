@@ -147,6 +147,7 @@ export function registerAuthRoutes(
               unmatchedDepartmentIds: status.report?.unmatchedDepartments ?? [],
               loginConflictIds: status.report?.loginConflicts ?? [],
               keptFixedAdminIds: status.report?.keptFixedAdmins ?? [],
+              missingOnceIds: status.report?.missingOnce ?? [],
             }
           : null,
         departments: view.departments.map(({ dingtalkId, ...d }) => ({ ...d, dingtalk: !!dingtalkId })),
