@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { CopyDocument, Refresh, Search, Switch, TopRight } from "@element-plus/icons-vue";
+import { ArrowDown, CopyDocument, Refresh, Search, TopRight } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { useRoute } from "vue-router";
-import { api, ApiError, type AdminAppView, type Visibility } from "../api";
+import { api, ApiError, type AdminAppView, type OrgPicker, type Visibility } from "../api";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
 import StatCards, { type StatKey } from "../components/StatCards.vue";
@@ -21,13 +21,63 @@ const refreshing = ref(false);
 const forbidden = ref(false);
 const filter = ref("");
 const visibilityFilter = ref<Visibility | "">("");
-/** 点统计卡片只看这一种状态的应用,再点一次取消 */
+/** 只看这一种状态的应用:工具栏的状态下拉框和统计卡片共用,点卡片再点一次取消 */
 const stat = ref<StatKey>();
+const STAT_LABEL: Record<StatKey, string> = { live: "在线运行", pending: "未上线", offline: "已下线", disabled: "已停用" };
+/** 只看负责人在这个部门或它的下级部门里的应用 */
+const departmentFilter = ref("");
+const orgDepartments = ref<OrgPicker["departments"]>([]);
 /** 只看负责人已离职的应用(要转交给别人);?gone=1 打开时直接筛好 */
 const goneOnly = ref(route.query.gone === "1");
-/** 只看某个人负责的应用(人员页标记离职前“先去转交”跳过来,?owner=<ID>) */
+/** 只看某个人负责的应用:负责人下拉框;人员页标记离职前“先去转交”跳过来时带 ?owner=<ID> */
 const ownerFilter = ref(typeof route.query.owner === "string" ? route.query.owner : "");
-const ownerFilterName = computed(() => apps.value.find((a) => a.ownerId === ownerFilter.value)?.ownerName ?? ownerFilter.value);
+/** 负责人下拉框的选项:现有应用的负责人,在职的在前 */
+const owners = computed(() => {
+  const byId = new Map<string, { id: string; name: string; active: boolean; count: number }>();
+  for (const a of apps.value) {
+    const o = byId.get(a.ownerId) ?? { id: a.ownerId, name: a.ownerName, active: a.ownerActive, count: 0 };
+    o.count++;
+    byId.set(a.ownerId, o);
+  }
+  return [...byId.values()].sort((a, b) => Number(b.active) - Number(a.active) || a.name.localeCompare(b.name, "zh-CN"));
+});
+
+interface TreeNode {
+  value: string;
+  label: string;
+  children: TreeNode[];
+}
+/** 部门下拉框的树 */
+const departmentTree = computed<TreeNode[]>(() => {
+  const nodes = new Map(orgDepartments.value.map((d) => [d.id, { value: d.id, label: d.name, children: [] as TreeNode[] }]));
+  const roots: TreeNode[] = [];
+  for (const d of orgDepartments.value) {
+    const parent = d.parentId ? nodes.get(d.parentId) : undefined;
+    (parent ? parent.children : roots).push(nodes.get(d.id)!);
+  }
+  const sort = (list: TreeNode[]) => {
+    list.sort((a, b) => a.label.localeCompare(b.label, "zh-CN"));
+    list.forEach((n) => sort(n.children));
+  };
+  sort(roots);
+  return roots;
+});
+/** 选中的部门和它的全部下级部门 */
+const departmentScope = computed(() => {
+  if (!departmentFilter.value) return undefined;
+  const scope = new Set([departmentFilter.value]);
+  let grew = true;
+  while (grew) {
+    grew = false;
+    for (const d of orgDepartments.value) {
+      if (d.parentId && scope.has(d.parentId) && !scope.has(d.id)) {
+        scope.add(d.id);
+        grew = true;
+      }
+    }
+  }
+  return scope;
+});
 /** 正在转交的应用 */
 const transferring = ref<AdminAppView>();
 const transferOpen = ref(false);
@@ -65,13 +115,20 @@ const shown = computed(() => {
     .filter((a) => !visibilityFilter.value || a.visibility === visibilityFilter.value)
     .filter((a) => !goneOnly.value || !a.ownerActive)
     .filter((a) => !ownerFilter.value || a.ownerId === ownerFilter.value)
+    .filter((a) => !departmentScope.value || a.departments.some((d) => departmentScope.value!.has(d)))
     .filter((a) => !q || [a.name, a.ownerName, ...a.departmentNames].some((t) => t.toLowerCase().includes(q)))
     .sort((a, b) => appStatus(a)[2] - appStatus(b)[2] || a.name.localeCompare(b.name));
 });
 
-const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [filter, stat, visibilityFilter, goneOnly, ownerFilter]);
+const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [filter, stat, visibilityFilter, goneOnly, ownerFilter, departmentFilter]);
 const filtering = computed(
-  () => !!filter.value.trim() || !!stat.value || !!visibilityFilter.value || goneOnly.value || !!ownerFilter.value,
+  () =>
+    !!filter.value.trim() ||
+    !!stat.value ||
+    !!visibilityFilter.value ||
+    goneOnly.value ||
+    !!ownerFilter.value ||
+    !!departmentFilter.value,
 );
 
 function resetFilters() {
@@ -80,6 +137,15 @@ function resetFilters() {
   visibilityFilter.value = "";
   goneOnly.value = false;
   ownerFilter.value = "";
+  departmentFilter.value = "";
+}
+
+/** “更多”菜单:转交、停用或恢复、删除 */
+function onMore(app: AdminAppView, command: string) {
+  if (command === "transfer") openTransfer(app);
+  else if (command === "disable") void disable(app);
+  else if (command === "enable") void enable(app);
+  else if (command === "delete") void remove(app);
 }
 
 function openTransfer(app: AdminAppView) {
@@ -90,7 +156,13 @@ function openTransfer(app: AdminAppView) {
 async function load(manual = false) {
   if (manual) refreshing.value = true;
   try {
-    apps.value = await api.get<AdminAppView[]>("/api/admin/apps");
+    const [list, org] = await Promise.all([
+      api.get<AdminAppView[]>("/api/admin/apps"),
+      // 部门树只用来筛选,读不到时不影响列表
+      api.get<OrgPicker>("/api/org/picker").catch(() => undefined),
+    ]);
+    apps.value = list;
+    if (org) orgDepartments.value = org.departments;
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     else ElMessage.error((err as Error).message);
@@ -198,10 +270,30 @@ onMounted(() => void load());
               placeholder="按应用名、负责人或部门筛选"
               style="width: 280px"
             />
-            <el-select v-model="visibilityFilter" clearable placeholder="全部可见范围" style="width: 150px">
+            <el-select v-model="stat" clearable placeholder="全部状态" style="width: 120px">
+              <el-option v-for="(label, key) in STAT_LABEL" :key="key" :value="key" :label="`${label} ${counts[key]}`" />
+            </el-select>
+            <el-select v-model="visibilityFilter" clearable placeholder="全部可见范围" style="width: 140px">
               <el-option v-for="(label, key) in VISIBILITY" :key="key" :value="key" :label="label" />
             </el-select>
-            <el-tag v-if="ownerFilter" closable @close="ownerFilter = ''">负责人：{{ ownerFilterName }}</el-tag>
+            <el-tree-select
+              v-model="departmentFilter"
+              :data="departmentTree"
+              check-strictly
+              default-expand-all
+              filterable
+              clearable
+              :render-after-expand="false"
+              placeholder="全部部门(含下级)"
+              style="width: 170px"
+            />
+            <el-select v-model="ownerFilter" filterable clearable placeholder="全部负责人" style="width: 150px">
+              <el-option v-for="o in owners" :key="o.id" :value="o.id" :label="o.active ? o.name : `${o.name}（已离职）`">
+                <span>{{ o.name }}</span>
+                <span v-if="!o.active" class="gone-tag option-tag">已离职</span>
+                <span class="option-count">{{ o.count }} 个</span>
+              </el-option>
+            </el-select>
             <el-button v-if="filtering" link type="primary" @click="resetFilters">重置筛选</el-button>
           </div>
           <div class="filter-bar">
@@ -286,42 +378,35 @@ onMounted(() => void load());
             </template>
           </el-table-column>
           <!-- el-table 不跟随 fixed 的变化,宽窄切换时用 key 让这一列重新挂载 -->
-          <el-table-column :key="wide ? 'ops-fixed' : 'ops'" label="操作" width="330" align="right" :fixed="wide ? 'right' : false">
+          <el-table-column :key="wide ? 'ops-fixed' : 'ops'" label="操作" width="200" align="right" :fixed="wide ? 'right' : false">
             <template #default="{ row }">
               <router-link class="op-link" :to="{ path: `/apps/${encodeURIComponent(row.name)}`, query: { from: 'admin' } }">详情</router-link>
               <router-link class="op-link" :to="{ path: '/audit', query: { app: row.name } }">操作记录</router-link>
-              <el-button
-                size="small"
-                :icon="Switch"
-                :type="row.ownerActive ? undefined : 'warning'"
-                :plain="!row.ownerActive"
-                :disabled="busy"
-                @click="openTransfer(row)"
-              >转交</el-button>
-              <el-button
-                v-if="row.disabled"
-                size="small"
-                :loading="acting?.name === row.name"
-                :disabled="busy && acting?.name !== row.name"
-                @click="enable(row)"
-              >恢复</el-button>
-              <el-button
-                v-else
-                size="small"
-                type="danger"
-                plain
-                :loading="acting?.name === row.name"
-                :disabled="busy && acting?.name !== row.name"
-                @click="disable(row)"
-              >停用</el-button>
-              <el-button
-                v-if="row.disabled || row.unpublished"
-                size="small"
-                type="danger"
-                :loading="deleting === row.name"
-                :disabled="busy && deleting !== row.name"
-                @click="remove(row)"
-              >删除</el-button>
+              <el-dropdown trigger="click" :disabled="busy" @command="(c: string) => onMore(row, c)">
+                <el-button
+                  size="small"
+                  :type="row.ownerActive ? undefined : 'warning'"
+                  :plain="!row.ownerActive"
+                  :loading="acting?.name === row.name || deleting === row.name"
+                  :title="row.ownerActive ? undefined : '负责人已离职，可以转交给接手的同事'"
+                >
+                  更多<el-icon class="el-icon--right"><ArrowDown /></el-icon>
+                </el-button>
+                <template #dropdown>
+                  <el-dropdown-menu>
+                    <el-dropdown-item command="transfer">{{ row.ownerActive ? "转交负责人" : "转交负责人（负责人已离职）" }}</el-dropdown-item>
+                    <el-dropdown-item v-if="row.disabled" command="enable">恢复</el-dropdown-item>
+                    <el-dropdown-item v-else command="disable">停用</el-dropdown-item>
+                    <el-dropdown-item
+                      command="delete"
+                      divided
+                      class="danger-item"
+                      :disabled="!row.disabled && !row.unpublished"
+                      :title="!row.disabled && !row.unpublished ? '在线的应用要先停用，或请负责人先下线' : undefined"
+                    >删除</el-dropdown-item>
+                  </el-dropdown-menu>
+                </template>
+              </el-dropdown>
             </template>
           </el-table-column>
         </el-table>
@@ -357,6 +442,10 @@ onMounted(() => void load());
   white-space: nowrap;
 }
 .op-link:hover { color: var(--color-brand-deep); text-decoration: none; }
+.option-tag { margin-left: 6px; }
+/* 下拉菜单挂在 body 上,作用域样式要用 :global */
+:global(.el-dropdown-menu__item.danger-item:not(.is-disabled)) { color: var(--color-danger); }
+.option-count { float: right; margin-left: 12px; color: var(--color-text-muted); font-size: var(--font-size-caption); }
 .reason-text { color: #B91C1C; }
 .owner-cell { display: inline-flex; align-items: center; gap: 6px; white-space: nowrap; }
 .gone-tag { padding: 0 8px; border-radius: 999px; background: #FFF7ED; color: #9A3412; font-size: 11px; font-weight: 600; line-height: 1.8; }
