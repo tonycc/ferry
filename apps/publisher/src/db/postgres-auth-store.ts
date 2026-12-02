@@ -1,4 +1,4 @@
-import { desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, lte } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import type { AuthStore, InitialPasswordRecord, PasswordRecord, PersonalToken, Session } from "../auth/store";
 import * as schema from "./schema";
@@ -29,6 +29,16 @@ export class PostgresAuthStore implements AuthStore {
       .onConflictDoNothing()
       .returning({ userId: schema.userPasswords.userId });
     return inserted.length > 0;
+  }
+
+  async replaceInitialPassword(p: PasswordRecord, initialHash: string) {
+    const t = schema.userPasswords;
+    const updated = await this.db
+      .update(t)
+      .set({ hash: p.hash, mustChange: p.mustChange, updatedAt: p.updatedAt, updatedBy: p.updatedBy ?? null })
+      .where(and(eq(t.userId, p.userId), eq(t.hash, initialHash), eq(t.mustChange, true)))
+      .returning({ userId: t.userId });
+    return updated.length > 0;
   }
 
   async listPasswords() {

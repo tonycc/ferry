@@ -143,7 +143,8 @@ async function loadInitial(): Promise<InitialPasswordView | undefined> {
     return await api.get<InitialPasswordView>("/api/admin/initial-password");
   } catch (err) {
     if (err instanceof ApiError && err.status === 400) return { enabled: true, error: err.message };
-    if (!(err instanceof ApiError && err.status === 403)) ElMessage.error(`读取统一初始密码失败：${(err as Error).message}`);
+    // 只提示服务返回的错误;网络断了时人员列表也读不到,由 load() 提示一次就够了
+    if (err instanceof ApiError && err.status !== 401 && err.status !== 403) ElMessage.error(`读取统一初始密码失败：${err.message}`);
     return undefined;
   }
 }

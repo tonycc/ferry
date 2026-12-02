@@ -397,28 +397,54 @@ describe.each(storeCases("ferry_test_auth_shared"))("统一初始密码:$name", 
     await expect(auth.login("13800000001", loser)).rejects.toThrow("账号或密码不正确");
   });
 
-  it("登录时不管账号存不存在、有没有密码,都做同样的查询", async () => {
+  it("登录时不管账号存不存在、有没有密码、是不是管理员,都做同样的查询", async () => {
     const store = storeCase.createAuth();
-    const { auth, shared } = await setupShared(store);
+    const { auth, shared, adminSet } = await setupShared(store, ["dingtalk:bob"]);
+    const first = await auth.login("13800000001", shared);
+    if (first.kind !== "must_change") throw new Error("应该先改密码");
+    await auth.changeInitialPassword(first.ticket, "alice-own-pass");
+
     const reads: string[] = [];
     const getInitial = store.getInitialPassword.bind(store);
     store.getInitialPassword = async () => {
       reads.push("initial");
       return getInitial();
     };
-    const first = await auth.login("13800000001", shared);
-    if (first.kind !== "must_change") throw new Error("应该先改密码");
-    await auth.changeInitialPassword(first.ticket, "alice-own-pass");
-    reads.length = 0;
-    await expect(auth.login("13900000000", "whatever-pass")).rejects.toThrow("账号或密码不正确");
-    const unknown = reads.length;
-    reads.length = 0;
-    await expect(auth.login("13800000001", "wrong-pass-1")).rejects.toThrow("账号或密码不正确");
-    const withPassword = reads.length;
-    reads.length = 0;
-    await expect(auth.login("13800000002", "wrong-pass-1")).rejects.toThrow("账号或密码不正确");
-    expect([unknown, withPassword]).toEqual([reads.length, reads.length]);
-    expect(reads.length).toBe(1);
+    const has = adminSet.has.bind(adminSet);
+    adminSet.has = (id: string) => {
+      reads.push("isAdmin");
+      return has(id);
+    };
+    const lookups = async (account: string) => {
+      reads.length = 0;
+      await expect(auth.login(account, "wrong-pass-1")).rejects.toThrow("账号或密码不正确");
+      return [...reads].sort();
+    };
+    const unknown = await lookups("13900000000");
+    expect(unknown).toEqual(["initial", "isAdmin"]);
+    // 有密码的员工、管理员(没有密码,不能用统一初始密码)
+    expect(await lookups("13800000001")).toEqual(unknown);
+    expect(await lookups("13800000002")).toEqual(unknown);
+    // 还没有密码的员工
+    adminSet.delete("dingtalk:bob");
+    expect(await lookups("13800000002")).toEqual(unknown);
+  });
+
+  it("两个人同时用同一个专属初始密码改密码:只有一个生效,另一个要重新登录", async () => {
+    const { auth } = await setupShared(storeCase.createAuth(), ["dingtalk:bob"]);
+    const initial = await auth.resetPassword("dingtalk:admin", "dingtalk:bob");
+    const a = await auth.login("13800000002", initial);
+    const b = await auth.login("13800000002", initial);
+    if (a.kind !== "must_change" || b.kind !== "must_change") throw new Error("应该先改密码");
+    const results = await Promise.allSettled([
+      auth.changeInitialPassword(a.ticket, "first-pass-1"),
+      auth.changeInitialPassword(b.ticket, "second-pass-2"),
+    ]);
+    expect(results.filter((r) => r.status === "fulfilled")).toHaveLength(1);
+    const winner = results[0]!.status === "fulfilled" ? "first-pass-1" : "second-pass-2";
+    const loser = winner === "first-pass-1" ? "second-pass-2" : "first-pass-1";
+    expect((await auth.login("13800000002", winner)).kind).toBe("session");
+    await expect(auth.login("13800000002", loser)).rejects.toThrow("账号或密码不正确");
   });
 
   it("换一个统一初始密码:旧的不能再登录,用旧的拿到的票据作废;已经改过密码的人不受影响", async () => {

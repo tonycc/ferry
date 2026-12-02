@@ -177,10 +177,14 @@ export class AuthService {
     };
   }
 
-  /** 没有自己密码的人这次登录要校验的统一初始密码哈希;不能用时返回 undefined */
+  /**
+   * 没有自己密码的人这次登录要校验的统一初始密码哈希;不能用时返回 undefined。
+   * 是不是管理员、统一初始密码两样都查,不提前返回:登录时各种账号(管理员、员工、不存在的)查询一样,耗时看不出区别
+   */
   private async sharedHashFor(userId: string): Promise<string | undefined> {
-    if (!(await this.usesInitialPassword(userId))) return undefined;
-    return (await this.store.getInitialPassword())?.hash;
+    if (!this.initial) return undefined;
+    const [admin, record] = await Promise.all([this.initial.isAdmin(userId), this.store.getInitialPassword()]);
+    return admin ? undefined : record?.hash;
   }
 
   /** 用手机号(或工号)和密码登录 */
@@ -250,7 +254,15 @@ export class AuthService {
     if (!this.changeTickets.delete(hash)) throw expired;
     // 统一初始密码:只在这个人还没有密码时写入。两个人同时用统一初始密码登录同一个账号、同时提交时,
     // 后到的那次不能覆盖先到的(否则抢先的人会悄悄换掉本人刚设的密码)
-    if (!(await this.setPassword(entry.userId, newPassword, false, entry.userId, { onlyIfNone: entry.shared }))) throw expired;
+    // 专属初始密码同理:只在密码还是签发票据时的那个初始密码时写入
+    const written = await this.setPassword(
+      entry.userId,
+      newPassword,
+      false,
+      entry.userId,
+      entry.shared ? { onlyIfNone: true } : { onlyIfInitial: entry.issuedFor },
+    );
+    if (!written) throw expired;
     this.clearTickets(entry.userId);
     await this.audit.record(entry.userId, "password.change", undefined, { initial: true, ...(entry.shared ? { shared: true } : {}) });
     return this.newSession(entry.userId);
@@ -434,13 +446,16 @@ export class AuthService {
     for (const [hash, entry] of this.changeTickets) if (entry.userId === userId) this.changeTickets.delete(hash);
   }
 
-  /** 写入密码并更新网关会话代数。onlyIfNone 时这个人已经有密码就不写,返回 false */
+  /**
+   * 写入密码并更新网关会话代数。onlyIfNone 时这个人已经有密码就不写;onlyIfInitial 时现在的密码不是这个哈希的
+   * 初始密码就不写。没写时返回 false
+   */
   private async setPassword(
     userId: string,
     password: string,
     mustChange: boolean,
     by: string | undefined,
-    options: { onlyIfNone?: boolean } = {},
+    options: { onlyIfNone?: boolean; onlyIfInitial?: string } = {},
   ): Promise<boolean> {
     this.epochGen++;
     const record: PasswordRecord = {
@@ -450,13 +465,13 @@ export class AuthService {
       updatedAt: this.config.now(),
       updatedBy: by,
     };
-    if (options.onlyIfNone) {
-      if (!(await this.store.createPassword(record))) {
-        this.epochGen++;
-        return false;
-      }
-    } else {
-      await this.store.savePassword(record);
+    let written = true;
+    if (options.onlyIfNone) written = await this.store.createPassword(record);
+    else if (options.onlyIfInitial) written = await this.store.replaceInitialPassword(record, options.onlyIfInitial);
+    else await this.store.savePassword(record);
+    if (!written) {
+      this.epochGen++;
+      return false;
     }
     this.epochGen++;
     const epoch = passwordEpochOf(record);
