@@ -51,7 +51,7 @@ git clone https://github.com/tonycc/ferry.git && cd ferry
 bash scripts/install.sh
 ```
 
-脚本会自动通过 `sudo` 提权并调用 `deploy/install.sh`,默认优先拉取 `ghcr.io/tonycc/ferry` 预构建镜像(当前在 `v*` 标签上时拉对应版本,在分支上时拉对应分支标签),拉取失败时自动回退为使用当前源码本地 `docker build`。也可通过环境变量覆盖:
+脚本会自动通过 `sudo` 提权并调用 `deploy/install.sh`,默认优先拉取 `ghcr.io/tonycc/ferry` 最新 `v*` 正式发布版本的预构建镜像,拉取失败时自动回退为使用当前源码本地 `docker build`。也可通过环境变量覆盖:
 
 - `FERRY_IMAGE=ghcr.io/tonycc/ferry:v2026.12.02.1 bash scripts/install.sh`:指定固定镜像版本;
 - `FERRY_BUILD_LOCAL=1 bash scripts/install.sh`:跳过拉取,直接本地构建镜像。
