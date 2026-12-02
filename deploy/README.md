@@ -5,7 +5,7 @@
 打开应用时跳转 Ferry 登录再回到应用、重启后数据和登录都在。**真实域名和证书、Linux 上的防火墙还没有在企业环境里验证**,见文末。
 
 > **两种部署方式:**
-> - **安装命令加设置向导**(见下面“用安装命令部署”):服务器上运行 `install.sh`,再在浏览器里按向导设置域名、证书和管理员。
+> - **安装命令加设置向导**(见下面“用安装命令部署”):服务器上运行 `scripts/install.sh`(或 `deploy/install.sh`),再在浏览器里按向导设置域名、证书和管理员。
 >   **安装命令和向导都还没在真实的 Linux 服务器上从零走过**,第一次用时留出排查的时间。
 > - **手动部署**(“第一次部署”):自己装 Dokploy、在 `.env` 里写好地址,Ferry 启动时就当作已经初始化,不进向导。
 >
@@ -53,7 +53,7 @@ bash scripts/install.sh
 
 脚本会自动通过 `sudo` 提权并调用 `deploy/install.sh`,默认优先拉取 `ghcr.io/tonycc/ferry` 预构建镜像(当前在 `v*` 标签上时拉对应版本,在分支上时拉对应分支标签),拉取失败时自动回退为使用当前源码本地 `docker build`。也可通过环境变量覆盖:
 
-- `FERRY_IMAGE=ghcr.io/tonycc/ferry:v2026.11.26 bash scripts/install.sh`:指定固定镜像版本;
+- `FERRY_IMAGE=ghcr.io/tonycc/ferry:v2026.12.02.1 bash scripts/install.sh`:指定固定镜像版本;
 - `FERRY_BUILD_LOCAL=1 bash scripts/install.sh`:跳过拉取,直接本地构建镜像。
 
 ### 方式二:仅拷贝 `deploy/` 目录部署(离线或内网镜像仓库)
@@ -69,7 +69,7 @@ bash scripts/install.sh
    sudo FERRY_IMAGE=ghcr.io/tonycc/ferry:<版本> ./install.sh
    ```
 
-   `<版本>` 换成已经发布的版本号(如 `v2026.11.26`),在 GitHub 仓库页面右侧的 Packages 里能看到有哪些。本机已有这个镜像(`docker load` 进来的)就直接用,没有时从镜像仓库拉。自己构建的镜像写成 `FERRY_IMAGE=ferry:2026-11-26` 这样。
+   `<版本>` 换成已经发布的版本号(如 `v2026.12.02.1`),在 GitHub 仓库页面右侧的 Packages 里能看到有哪些。本机已有这个镜像(`docker load` 进来的)就直接用,没有时从镜像仓库拉。自己构建的镜像写成 `FERRY_IMAGE=ferry:2026-12-02` 这样。
 
    它会依次:装 Docker(没有时)、开启 Swarm、装固定版本的 Dokploy(v0.31.3)、马上用接口建 Dokploy 管理员并生成给 Ferry 用的 API key
    (登录信息写进 `dokploy-admin.txt`,只有 root 能读)、改 Traefik 的配置(关掉管理接口、去掉内网用不了的 Let's Encrypt)、

@@ -6,11 +6,22 @@
 
 Ferry 是夹在 agent 和 Dokploy 之间的发布编排层:只有它持有平台凭据,agent 和员工都只和它打交道。
 
-文档:[产品设计方案](docs/product-design.md) · [任务规划](docs/task-plan.md)
+文档:[部署指南](deploy/README.md) · [产品设计方案](docs/product-design.md) · [任务规划](docs/task-plan.md)
+
+## 快速部署
+
+在可访问 GitHub 的全新 Linux 服务器上(建议 4 核 8G 以上,80、443、3000 端口空闲):
+
+```bash
+git clone https://github.com/tonycc/ferry.git && cd ferry
+bash scripts/install.sh
+```
+
+脚本会自动通过 `sudo` 提权安装 Docker、固定版本的 Dokploy(`v0.31.3`) 和 Ferry(优先拉取 `ghcr.io/tonycc/ferry` 预构建镜像,拉取失败时自动回退为本地 `docker build`),配置 Traefik 与防火墙,最后打印浏览器设置向导地址(`https://<服务器IP>/setup`)和设置码。离线服务器或手动部署见 [deploy/README.md](deploy/README.md)。
 
 ## 当前状态
 
-这是项目骨架。发布流程的逻辑是完整的并有测试覆盖,但**所有外部系统都还是内存假实现**:
+核心发布编排、Dokploy 对接、登录网关、控制台、组织架构与钉钉同步、设置向导及一键安装均已实现并有测试覆盖(本地开发不设 `DATABASE_URL` / `FERRY_PLATFORM` 时仍可用内存假实现快速试用);真实域名与证书、Linux 防火墙及真实企业钉钉通讯录待在企业服务器环境验证:
 
 | 部分 | 状态 |
 |---|---|
@@ -212,7 +223,8 @@ FERRY_TOKEN=fry_你的个人令牌 python3 -I scripts/mcp-publish.py http://127.
 
 ## 建议的下一步
 
-详见[任务规划](docs/task-plan.md)。最先可以做的:
+详见[任务规划](docs/task-plan.md)和[部署指南](deploy/README.md):
 
-1. 在真实 Dokploy 实例上确认上传部署、执行命令、按需备份三个接口,再实现 `adapters/dokploy.ts`。
-   上传部署接口如果不能用 API key 调用,Ferry 这一侧的上传不受影响,但需要另找办法把代码包交给 Dokploy。
+1. 在真实企业 Linux 服务器上跑通一键安装(`scripts/install.sh`)、7 步设置向导(真实域名与 HTTPS 证书)及防火墙隔离规则(`deploy/firewall.example.sh`)实测。
+2. 对接真实钉钉企业内部应用,在控制台“钉钉”页完成连接测试、预览核对并开启通讯录同步。
+3. 实现定时备份与异地 S3 备份及恢复演练(任务 3.4)。
