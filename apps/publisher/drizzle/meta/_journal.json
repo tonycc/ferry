@@ -148,6 +148,13 @@
       "when": 1796139187513,
       "tag": "0020_dingtalk_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1796174125315,
+      "tag": "0021_initial_password",
+      "breakpoints": true
     }
   ]
 }

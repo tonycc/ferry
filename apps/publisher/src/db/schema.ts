@@ -137,6 +137,22 @@ export const userPasswords = pgTable("user_passwords", {
   updatedBy: text("updated_by"),
 });
 
+/**
+ * 统一初始密码(单行):没有自己密码的员工用它首次登录,登录后必须先改成自己的密码。
+ * hash 用来校验;secret 是 SecretBox 加密的明文,管理员在人员页上可以再次查看、转告新同事
+ */
+export const initialPassword = pgTable(
+  "initial_password",
+  {
+    id: integer("id").primaryKey().default(1),
+    hash: text("hash").notNull(),
+    secret: text("secret").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull(),
+    updatedBy: text("updated_by"),
+  },
+  (t) => [check("initial_password_single_row", sql`${t.id} = 1`)],
+);
+
 /** 浏览器登录会话:只存 cookie 令牌的哈希 */
 export const sessions = pgTable(
   "sessions",

@@ -11,6 +11,18 @@ export interface PasswordRecord {
   updatedBy?: string;
 }
 
+/**
+ * 统一初始密码:没有自己密码的员工(管理员除外)用它首次登录,登录后必须先改。
+ * hash 是 scrypt 哈希,secret 是 SecretBox 加密的明文(管理员可以再次查看)
+ */
+export interface InitialPasswordRecord {
+  hash: string;
+  secret: string;
+  updatedAt: Date;
+  /** 谁换的;Ferry 启动时自动生成的为空 */
+  updatedBy?: string;
+}
+
 /** 浏览器登录会话:cookie 里是随机令牌,这里只存它的哈希 */
 export interface Session {
   tokenHash: string;
@@ -35,8 +47,13 @@ export interface AuthStore {
   savePassword(record: PasswordRecord): Promise<void>;
   /** 全部已设置的密码(人员页显示状态用) */
   listPasswords(): Promise<PasswordRecord[]>;
-  /** 标记离职时删掉:恢复在职后要管理员重新生成初始密码 */
+  /** 标记离职、管理员重置为统一初始密码时删掉 */
   deletePassword(userId: string): Promise<void>;
+
+  getInitialPassword(): Promise<InitialPasswordRecord | undefined>;
+  saveInitialPassword(record: InitialPasswordRecord): Promise<void>;
+  /** 还没有时才写入(多个进程同时启动时只有一个生效);返回存下的那一份 */
+  createInitialPassword(record: InitialPasswordRecord): Promise<InitialPasswordRecord>;
 
   saveSession(session: Session): Promise<void>;
   getSession(tokenHash: string): Promise<Session | undefined>;
@@ -57,6 +74,7 @@ export class MemoryAuthStore implements AuthStore {
   private readonly passwords = new Map<string, PasswordRecord>();
   private readonly sessions = new Map<string, Session>();
   private readonly tokens = new Map<string, PersonalToken>();
+  private initial: InitialPasswordRecord | undefined;
 
   async getPassword(userId: string) {
     return copy(this.passwords.get(userId));
@@ -72,6 +90,19 @@ export class MemoryAuthStore implements AuthStore {
 
   async deletePassword(userId: string) {
     this.passwords.delete(userId);
+  }
+
+  async getInitialPassword() {
+    return copy(this.initial);
+  }
+
+  async saveInitialPassword(record: InitialPasswordRecord) {
+    this.initial = structuredClone(record);
+  }
+
+  async createInitialPassword(record: InitialPasswordRecord) {
+    this.initial ??= structuredClone(record);
+    return structuredClone(this.initial);
   }
 
   async saveSession(session: Session) {

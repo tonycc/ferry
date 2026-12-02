@@ -208,7 +208,16 @@ const allowedOrigins = new Set([
 ]);
 // 本机地址 127.0.0.1 和 localhost 都能打开登录页
 if (publicUrl.hostname === "127.0.0.1") allowedOrigins.add(publicUrl.origin.replace("127.0.0.1", "localhost"));
-const auth = new AuthService(authStore, directory, { sessionTtlMs: config.SESSION_DAYS * 24 * 3600_000 }, audit);
+// 统一初始密码:没有自己密码的员工用它首次登录(管理员除外),第一次启动时生成。
+// 明文加密保存(管理员要能再次查看),所以要有 SECRETS_KEY;没有时不开,管理员逐个生成专属初始密码
+const auth = new AuthService(
+  authStore,
+  directory,
+  { sessionTtlMs: config.SESSION_DAYS * 24 * 3600_000 },
+  audit,
+  secretBox && { box: secretBox, isAdmin: async (userId) => adminIds.has(userId) || (await directory.isAdmin(userId)) },
+);
+await auth.initInitialPassword();
 // 人员和部门:启动时从数据库读进内存,之后每分钟重读一次(命令行建的管理员不用重启就能登录)
 // 钉钉配置在下面建好;配置了凭据时,从钉钉来的人员和部门在控制台上只读
 let dingtalkSettings: DingTalkSettings | undefined;

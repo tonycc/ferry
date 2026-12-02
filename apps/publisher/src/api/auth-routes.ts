@@ -279,9 +279,23 @@ export function registerAuthRoutes(
     });
   }
 
+  /** 重置密码:回到统一初始密码时返回 { initial: true },生成专属初始密码时返回 { password }(只显示这一次) */
   app.post<{ Params: { id: string } }>("/api/admin/users/:id/reset-password", async (req) => {
     const user = await admin(req);
-    return { password: await auth.resetPassword(user.id, req.params.id) };
+    const result = await auth.resetFromConsole(user.id, req.params.id);
+    return result.kind === "initial" ? { initial: true } : { password: result.password };
+  });
+
+  /** 统一初始密码:管理员在人员页查看(告诉还没登录过的同事),或换一个 */
+  const initialView = (v: { password: string; updatedAt: Date } | undefined) =>
+    v ? { enabled: true, password: v.password, updatedAt: v.updatedAt.toISOString() } : { enabled: false };
+  app.get("/api/admin/initial-password", async (req) => {
+    await admin(req);
+    return initialView(await auth.viewInitialPassword());
+  });
+  app.post("/api/admin/initial-password/rotate", async (req) => {
+    const user = await admin(req);
+    return initialView(await auth.rotateInitialPassword(user.id));
   });
 
   app.post("/auth/logout", async (req, reply) => {
