@@ -122,6 +122,14 @@ prepare_ferry_image() {
     return
   fi
 
+  # 不含仓库前缀的纯本地标签(如 ferry:local)在允许回退时直接本地构建,避免无意义的 docker pull 报错
+  if [[ "$target_image" != */* ]] && [ "${FERRY_FALLBACK_BUILD:-0}" = 1 ] && [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ]; then
+    echo "本地缺少镜像 ${target_image},使用当前源码重新构建 ${local_tag}……"
+    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    FERRY_IMAGE="$local_tag"
+    return
+  fi
+
   echo "尝试拉取预构建镜像 ${target_image}……"
   if docker pull "$target_image"; then
     return
@@ -290,11 +298,15 @@ write_env() {
   if [ -f "$ENV_FILE" ]; then
     echo "已存在,不覆盖"
     if [ -n "${FERRY_IMAGE:-}" ] && [ "$FERRY_IMAGE" != "$(env_value FERRY_IMAGE)" ]; then
-      if grep -q '^FERRY_IMAGE=' "$ENV_FILE"; then
-        sed -i "s|^FERRY_IMAGE=.*|FERRY_IMAGE=$FERRY_IMAGE|" "$ENV_FILE"
-      else
-        echo "FERRY_IMAGE=$FERRY_IMAGE" >>"$ENV_FILE"
-      fi
+      (
+        umask 077
+        awk -v val="$FERRY_IMAGE" '
+          BEGIN { replaced = 0 }
+          /^FERRY_IMAGE=/ { print "FERRY_IMAGE=" val; replaced = 1; next }
+          { print }
+          END { if (!replaced) print "FERRY_IMAGE=" val }
+        ' "$ENV_FILE" >"$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"
+      )
       echo "镜像换成 $FERRY_IMAGE"
     fi
     if [ -n "${DOKPLOY_API_KEY_NEW:-}" ] && [ -z "$(env_value DOKPLOY_API_KEY)" ]; then

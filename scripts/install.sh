@@ -46,19 +46,29 @@ escalate_if_needed() {
     FERRY_FALLBACK_BUILD \
     DOKPLOY_VERSION \
     DOKPLOY_ADMIN_EMAIL \
+    DOKPLOY_PORT \
     ADVERTISE_ADDR \
     SKIP_FIREWALL \
     BLOCK_PRIVATE_EGRESS \
     ALLOW_EGRESS_V4_CIDRS \
-    ALLOW_EGRESS_V6_CIDRS; do
+    ALLOW_EGRESS_V6_CIDRS \
+    ALLOW_HOST_PORTS \
+    ALLOW_DNS_V4 \
+    ALLOW_DNS_V6 \
+    HTTP_PROXY \
+    HTTPS_PROXY \
+    NO_PROXY \
+    http_proxy \
+    https_proxy \
+    no_proxy; do
     if [ -n "${!var+x}" ]; then
       env_args+=("$var=${!var}")
     fi
   done
   if [ ${#env_args[@]} -gt 0 ]; then
-    exec sudo env "${env_args[@]}" bash "$SCRIPT_PATH" "$@"
+    exec sudo -- env "${env_args[@]}" bash "$SCRIPT_PATH" "$@"
   else
-    exec sudo bash "$SCRIPT_PATH" "$@"
+    exec sudo -- bash "$SCRIPT_PATH" "$@"
   fi
 }
 
@@ -67,12 +77,24 @@ existing_env_image() {
   sed -n 's/^FERRY_IMAGE=//p' "$ENV_FILE" | tail -1
 }
 
+valid_docker_tag() {
+  [[ "$1" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]
+}
+
+repo_git() {
+  git -c safe.directory="$REPO_ROOT" -C "$REPO_ROOT" "$@"
+}
+
 resolve_image_config() {
   local exact_tag="" short_sha="" branch="" candidate_tag="" repo="" existing_image=""
-  if command -v git >/dev/null 2>&1 && git -C "$REPO_ROOT" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    exact_tag="$(git -C "$REPO_ROOT" describe --tags --exact-match --match 'v*' 2>/dev/null || true)"
-    short_sha="$(git -C "$REPO_ROOT" rev-parse --short=12 HEAD 2>/dev/null || true)"
-    branch="$(git -C "$REPO_ROOT" symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  if command -v git >/dev/null 2>&1 && repo_git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    exact_tag="$(repo_git describe --tags --exact-match --match 'v*' 2>/dev/null || true)"
+    short_sha="$(repo_git rev-parse --short=12 HEAD 2>/dev/null || true)"
+    branch="$(repo_git symbolic-ref --short -q HEAD 2>/dev/null || true)"
+  fi
+
+  if [ -n "$exact_tag" ] && ! valid_docker_tag "$exact_tag"; then
+    exact_tag=""
   fi
 
   local default_local_tag="ferry:local"
@@ -103,7 +125,7 @@ resolve_image_config() {
         candidate_tag="$exact_tag"
       elif [ -n "$branch" ]; then
         candidate_tag="${branch//\//-}"
-        if [[ ! "$candidate_tag" =~ ^[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$ ]]; then
+        if ! valid_docker_tag "$candidate_tag"; then
           candidate_tag=""
         fi
       fi
