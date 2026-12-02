@@ -119,12 +119,8 @@ const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [
 async function load(manual = false) {
   if (manual) refreshing.value = true;
   try {
-    const [org, shared] = await Promise.all([
-      api.get<AdminOrg>("/api/admin/org"),
-      // 解不开(SECRETS_KEY 换过)时还是开着的,打开弹窗时再提示
-      api.get<InitialPasswordView>("/api/admin/initial-password").catch((err: Error) => ({ enabled: true as const, error: err.message })),
-    ]);
-    initial.value = shared;
+    const [org, shared] = await Promise.all([api.get<AdminOrg>("/api/admin/org"), loadInitial()]);
+    if (shared) initial.value = shared;
     users.value = org.users;
     departments.value = org.departments;
     sync.value = org.dingtalk;
@@ -135,6 +131,21 @@ async function load(manual = false) {
   } finally {
     loading.value = false;
     refreshing.value = false;
+  }
+}
+
+/**
+ * 读统一初始密码。解不开(SECRETS_KEY 换过,服务返回 400)时功能还是开着的,打开弹窗时再提示;
+ * 别的错误(网络断了、服务出错)不改变开没开,保留上一次读到的,只提示错误。返回 undefined 表示不更新
+ */
+async function loadInitial(): Promise<InitialPasswordView | undefined> {
+  try {
+    return await api.get<InitialPasswordView>("/api/admin/initial-password");
+  } catch (err) {
+    if (err instanceof ApiError && err.status === 400) return { enabled: true, error: err.message };
+    // 只提示服务返回的错误;网络断了时人员列表也读不到,由 load() 提示一次就够了
+    if (err instanceof ApiError && err.status !== 401 && err.status !== 403) ElMessage.error(`读取统一初始密码失败：${err.message}`);
+    return undefined;
   }
 }
 

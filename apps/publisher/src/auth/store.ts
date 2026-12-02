@@ -45,6 +45,16 @@ export interface PersonalToken {
 export interface AuthStore {
   getPassword(userId: string): Promise<PasswordRecord | undefined>;
   savePassword(record: PasswordRecord): Promise<void>;
+  /**
+   * 这个人还没有密码时才写入,返回是否写入了。用统一初始密码首次设密码时用:
+   * 两个人同时用统一初始密码登录同一个账号、同时提交,只有先到的那次生效
+   */
+  createPassword(record: PasswordRecord): Promise<boolean>;
+  /**
+   * 现在的密码是哈希为 initialHash 的初始密码(mustChange)时才换成 record,返回是否换了。
+   * 用专属初始密码首次改密码时用:同时提交的两次只有先到的那次生效
+   */
+  replaceInitialPassword(record: PasswordRecord, initialHash: string): Promise<boolean>;
   /** 全部已设置的密码(人员页显示状态用) */
   listPasswords(): Promise<PasswordRecord[]>;
   /** 标记离职、管理员重置为统一初始密码时删掉 */
@@ -82,6 +92,19 @@ export class MemoryAuthStore implements AuthStore {
 
   async savePassword(record: PasswordRecord) {
     this.passwords.set(record.userId, structuredClone(record));
+  }
+
+  async createPassword(record: PasswordRecord) {
+    if (this.passwords.has(record.userId)) return false;
+    this.passwords.set(record.userId, structuredClone(record));
+    return true;
+  }
+
+  async replaceInitialPassword(record: PasswordRecord, initialHash: string) {
+    const current = this.passwords.get(record.userId);
+    if (!current?.mustChange || current.hash !== initialHash) return false;
+    this.passwords.set(record.userId, structuredClone(record));
+    return true;
   }
 
   async listPasswords() {
