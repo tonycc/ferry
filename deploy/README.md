@@ -44,7 +44,19 @@
 - 证书(覆盖这两个名字)可以先不办:向导里能跳过,先用 HTTP,之后在控制台“证书”页补装。
 - 服务器不能访问外网时,先准备 npm 和镜像仓库的内部代理(任务 1.2)。安装命令要从外网装 Docker 和拉镜像。
 
-然后:
+### 方式一:一键安装(服务器可访问 GitHub 时推荐)
+
+```bash
+git clone https://github.com/tonycc/ferry.git && cd ferry
+bash scripts/install.sh
+```
+
+脚本会自动通过 `sudo` 提权并调用 `deploy/install.sh`,默认优先拉取 `ghcr.io/tonycc/ferry` 预构建镜像(当前在 `v*` 标签上时拉对应版本,在分支上时拉对应分支标签),拉取失败时自动回退为使用当前源码本地 `docker build`。也可通过环境变量覆盖:
+
+- `FERRY_IMAGE=ghcr.io/tonycc/ferry:v2026.11.26 bash scripts/install.sh`:指定固定镜像版本;
+- `FERRY_BUILD_LOCAL=1 bash scripts/install.sh`:跳过拉取,直接本地构建镜像。
+
+### 方式二:仅拷贝 `deploy/` 目录部署(离线或内网镜像仓库)
 
 1. 准备 Ferry 的镜像,二选一:
    - 用 GitHub 上发布的镜像 `ghcr.io/tonycc/ferry:<版本>`(见下面“2. 构建镜像”里的“发布到 ghcr.io”),服务器能访问 `ghcr.io` 时最省事;

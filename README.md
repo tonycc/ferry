@@ -34,7 +34,7 @@ Ferry 是夹在 agent 和 Dokploy 之间的发布编排层:只有它持有平台
 | 网络隔离(每个应用和数据库在自己的网络里,连不到 Dokploy 和别的应用) | 已实现,在本机 Dokploy 上按协议实测;`pnpm test:dokploy` 里有检查。已有应用在下次发布时自动隔离 |
 | 设置向导(浏览器里 7 步:设置码、域名和 DNS 检测、证书(可跳过,先用 HTTP)、切到正式地址、公司和管理员、自检、完成,见 [docs/setup-wizard.md](docs/setup-wizard.md)) | 已实现,有测试,在本机 Dokploy 上用测试域名和测试 CA 验证过;自检会真实发布一个测试应用,检查未登录跳转登录页后删掉。还没在真实服务器上走过 |
 | 控制台“证书”页(看证书、到期提醒、替换证书,先用 HTTP 的补装后切到 HTTPS) | 已实现,有测试,在本机 Dokploy 上用测试 CA 验证过上传、切换和提醒;切换后已有应用的域名改成 https 只有单元测试 |
-| 安装命令(`deploy/install.sh`:装 Docker、Dokploy 和 Ferry,打印设置向导的地址和设置码) | 已实现,只在本机检查过语法、在 Debian 容器里测过改 Traefik 配置和生成 `.env`;没有在 Linux 服务器上从零跑过 |
+| 安装命令(`scripts/install.sh`、`deploy/install.sh`:装 Docker、Dokploy 和 Ferry,打印设置向导的地址和设置码) | 已实现,只在本机检查过语法和脚本逻辑、在 Debian 容器里测过改 Traefik 配置和生成 `.env`;没有在 Linux 服务器上从零跑过 |
 | 部署配置(镜像、compose、部署文档,见 [deploy/README.md](deploy/README.md);两种方式:安装命令加设置向导,或者手动部署) | 已实现,在本机用镜像接本机 Dokploy 完整验证过(登录、发布上线、经网关打开应用、重启后数据和登录都在);真实域名和证书、Linux 上的防火墙待企业环境验证 |
 
 ## 目录结构
@@ -61,7 +61,7 @@ packages/
   templates/            给 agent 用的应用模板(node-postgres、static,都用 TypeScript)
 deploy/                 服务器部署:compose、安装命令、部署文档
 infra/                  本地开发依赖、本机 Dokploy 安装脚本和登录网关配置示例
-scripts/                测试用脚本(模拟 agent 发布、失败案例)
+scripts/                一键安装脚本(`install.sh`)与测试用脚本(模拟 agent 发布、失败案例)
 ```
 
 ## 发布流程

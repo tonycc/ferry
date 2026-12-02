@@ -8,6 +8,10 @@
 # 可选的环境变量:
 #   FERRY_IMAGE        要运行的 Ferry 镜像(第一次必填;先 docker load 或能从镜像仓库拉到)。
 #                      重复运行时可以不给,用 .env 里的;给了不同的就写进 .env,换成这个镜像
+#   FERRY_BUILD_CONTEXT 源码仓库根目录(配合 scripts/install.sh 使用:拉镜像失败或 FERRY_BUILD_LOCAL=1 时本地构建)
+#   FERRY_LOCAL_IMAGE  本地构建时使用的镜像标签(默认 ferry:local)
+#   FERRY_FALLBACK_BUILD 设为 1 时,拉取 FERRY_IMAGE 失败自动回退为本地 docker build
+#   FERRY_BUILD_LOCAL  设为 1 时,跳过拉取,直接本地 docker build
 #   DOKPLOY_VERSION    Dokploy 版本,默认 v0.31.3(Ferry 是按这个版本验证的)
 #   ADVERTISE_ADDR     Docker Swarm 用的本机地址,默认取默认路由的出口地址
 #   SKIP_FIREWALL=1    不加防火墙规则(见下面 configure_firewall)
@@ -41,9 +45,14 @@ check_system() {
   [ "$(id -u)" = 0 ] || fail "请用 root 运行(sudo)"
   [ "$(uname -s)" = Linux ] || fail "只支持 Linux 服务器"
   [ -f "$DEPLOY_DIR/docker-compose.yml" ] || fail "找不到 $DEPLOY_DIR/docker-compose.yml:请在 deploy 目录里运行"
-  # 第一次运行要给镜像;重复运行时 .env 里已有,给了新的就换成新的(升级)
-  [ -n "${FERRY_IMAGE:-}" ] || { [ -f "$ENV_FILE" ] && [ -n "$(env_value FERRY_IMAGE)" ]; } ||
-    fail "请设置 FERRY_IMAGE(如 FERRY_IMAGE=ferry:2026-11-26 ./install.sh)"
+  # 第一次运行要给镜像(或指定本地构建);重复运行时 .env 里已有,给了新的就换成新的(升级)
+  if [ "${FERRY_BUILD_LOCAL:-0}" = 1 ]; then
+    [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ] ||
+      fail "FERRY_BUILD_LOCAL=1 需要设置包含 Dockerfile 的 FERRY_BUILD_CONTEXT"
+  else
+    [ -n "${FERRY_IMAGE:-}" ] || { [ -f "$ENV_FILE" ] && [ -n "$(env_value FERRY_IMAGE)" ]; } ||
+      fail "请设置 FERRY_IMAGE(如 FERRY_IMAGE=ferry:2026-11-26 ./install.sh)"
+  fi
   local missing=()
   for tool in curl openssl jq; do command -v "$tool" >/dev/null || missing+=("$tool"); done
   if [ ${#missing[@]} -gt 0 ]; then
@@ -83,6 +92,57 @@ check_compose() {
   # 系统软件源装的 Docker(如 docker.io)常常没有 compose 插件:提前发现,别等到最后启动 Ferry 才报错
   docker compose version >/dev/null 2>&1 ||
     fail "缺少 docker compose 插件:Debian/Ubuntu 运行 apt-get install docker-compose-plugin,其他系统见 Docker 官方文档"
+}
+
+# 准备 Ferry 镜像:默认先查本地再拉取;拉取失败且开启 FERRY_FALLBACK_BUILD=1 时回退为本地 docker build;
+# 设置 FERRY_BUILD_LOCAL=1 时跳过拉取直接本地构建。在 write_env 之前执行,确保写入 .env 的是最终可用镜像。
+prepare_ferry_image() {
+  step "准备 Ferry 镜像"
+  local target_image local_tag
+  local_tag="${FERRY_LOCAL_IMAGE:-ferry:local}"
+
+  if [ "${FERRY_BUILD_LOCAL:-0}" = 1 ]; then
+    [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ] ||
+      fail "FERRY_BUILD_LOCAL=1 需要设置包含 Dockerfile 的 FERRY_BUILD_CONTEXT"
+    local_tag="${FERRY_IMAGE:-$local_tag}"
+    echo "本地构建镜像 ${local_tag}……"
+    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    FERRY_IMAGE="$local_tag"
+    return
+  fi
+
+  target_image="${FERRY_IMAGE:-}"
+  if [ -z "$target_image" ] && [ -f "$ENV_FILE" ]; then
+    target_image="$(env_value FERRY_IMAGE)"
+  fi
+  [ -n "$target_image" ] || fail "请设置 FERRY_IMAGE"
+
+  if docker image inspect "$target_image" >/dev/null 2>&1; then
+    echo "本地已有镜像 ${target_image},跳过拉取"
+    return
+  fi
+
+  # 不含仓库前缀的纯本地标签(如 ferry:local)在允许回退时直接本地构建,避免无意义的 docker pull 报错
+  if [[ "$target_image" != */* ]] && [ "${FERRY_FALLBACK_BUILD:-0}" = 1 ] && [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ]; then
+    echo "本地缺少镜像 ${target_image},使用当前源码重新构建 ${local_tag}……"
+    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    FERRY_IMAGE="$local_tag"
+    return
+  fi
+
+  echo "尝试拉取预构建镜像 ${target_image}……"
+  if docker pull "$target_image"; then
+    return
+  fi
+
+  if [ "${FERRY_FALLBACK_BUILD:-0}" = 1 ] && [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ]; then
+    echo "拉取 ${target_image} 失败,自动回退为本地构建 ${local_tag}……"
+    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    FERRY_IMAGE="$local_tag"
+    return
+  fi
+
+  fail "没有镜像 $target_image:先 docker load,或者确认能从镜像仓库拉到"
 }
 
 setup_swarm() {
@@ -238,7 +298,15 @@ write_env() {
   if [ -f "$ENV_FILE" ]; then
     echo "已存在,不覆盖"
     if [ -n "${FERRY_IMAGE:-}" ] && [ "$FERRY_IMAGE" != "$(env_value FERRY_IMAGE)" ]; then
-      sed -i "s|^FERRY_IMAGE=.*|FERRY_IMAGE=$FERRY_IMAGE|" "$ENV_FILE"
+      (
+        umask 077
+        awk -v val="$FERRY_IMAGE" '
+          BEGIN { replaced = 0 }
+          /^FERRY_IMAGE=/ { print "FERRY_IMAGE=" val; replaced = 1; next }
+          { print }
+          END { if (!replaced) print "FERRY_IMAGE=" val }
+        ' "$ENV_FILE" >"$ENV_FILE.tmp" && mv "$ENV_FILE.tmp" "$ENV_FILE"
+      )
       echo "镜像换成 $FERRY_IMAGE"
     fi
     if [ -n "${DOKPLOY_API_KEY_NEW:-}" ] && [ -z "$(env_value DOKPLOY_API_KEY)" ]; then
@@ -317,6 +385,7 @@ main() {
   check_system
   install_docker
   check_compose
+  prepare_ferry_image
   setup_swarm
   install_dokploy
   dokploy_api_key
