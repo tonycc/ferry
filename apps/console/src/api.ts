@@ -161,6 +161,7 @@ export type AuditAction =
   | "token.create"
   | "token.revoke"
   | "password.reset"
+  | "password.initial"
   | "password.change"
   | "user.create"
   | "user.update"
@@ -198,7 +199,21 @@ export interface AuditPage {
   nextBefore?: number;
 }
 
-/** 管理员人员页上的一个人。password:none 没设密码,initial 初始密码还没改,set 已设置 */
+/**
+ * 统一初始密码(人员页):没有自己密码的员工用它首次登录。enabled 为 false 表示没开(服务没配 SECRETS_KEY);
+ * error 是查看失败的原因(如 SECRETS_KEY 换过,解不开)
+ */
+export interface InitialPasswordView {
+  enabled: boolean;
+  password?: string;
+  updatedAt?: string;
+  error?: string;
+}
+
+/**
+ * 管理员人员页上的一个人。password:none 没有自己的密码(非管理员用统一初始密码首次登录),
+ * initial 专属初始密码还没改,set 已设置
+ */
 export interface AdminUser {
   id: string;
   name: string;

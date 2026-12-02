@@ -318,8 +318,123 @@ describe.each(storeCases("ferry_test_auth"))("登录:$name", (c) => {
   });
 });
 
+/** 开了统一初始密码的登录服务;admins 里的人算管理员 */
+async function setupShared(store: AuthStore, admins: string[] = [], box = SecretBox.random()) {
+  const directory = new MemoryDirectory();
+  directory.replace(org());
+  const time = clock();
+  const audit = new AuditLog(new MemoryAuditStore(), directory);
+  const adminSet = new Set(admins);
+  const auth = new AuthService(store, directory, { now: time.now }, audit, { box, isAdmin: async (id) => adminSet.has(id) });
+  await auth.initInitialPassword();
+  // 解不开(换了 SECRETS_KEY)时为空
+  const shared = (await auth.viewInitialPassword().catch(() => undefined))?.password as string;
+  return { auth, directory, time, store, audit, adminSet, shared, box };
+}
+
+describe.each(storeCases("ferry_test_auth_shared"))("统一初始密码:$name", (c) => {
+  beforeAll(() => c.init());
+  beforeEach(async () => {
+    storeCase = c;
+    await c.reset();
+  });
+  afterAll(() => c.close());
+
+  it("没有自己密码的员工用统一初始密码登录后必须先改;改完统一初始密码对他不再有效", async () => {
+    const { auth, store, shared, audit } = await setupShared(storeCase.createAuth());
+    expect(shared).toMatch(/^\w{4}-\w{4}-\w{4}$/);
+    expect((await store.getInitialPassword())?.secret).not.toContain(shared);
+    // 重复初始化不换密码
+    await auth.initInitialPassword();
+    expect((await auth.viewInitialPassword())?.password).toBe(shared);
+
+    await expect(auth.login("13800000001", "wrong-password")).rejects.toThrow("账号或密码不正确");
+    const first = await auth.login("13800000001", shared);
+    if (first.kind !== "must_change") throw new Error("应该先改密码");
+    await expect(auth.changeInitialPassword(first.ticket, shared)).rejects.toThrow("不能和初始密码一样");
+    const { sessionToken } = await auth.changeInitialPassword(first.ticket, "alice-own-pass");
+    expect(await auth.sessionUser(sessionToken)).toBe("dingtalk:alice");
+    expect((await auth.passwordStatuses()).get("dingtalk:alice")).toBe("set");
+    await expect(auth.login("13800000001", shared)).rejects.toThrow("账号或密码不正确");
+    expect((await auth.login("13800000001", "alice-own-pass")).kind).toBe("session");
+    // 别人照样能用统一初始密码
+    expect((await auth.login("13800000002", shared)).kind).toBe("must_change");
+    const events = await audit.list({ limit: 10 });
+    expect(events.find((e) => e.action === "password.change")?.detail).toMatchObject({ initial: true, shared: true });
+  });
+
+  it("管理员不能用统一初始密码;用统一初始密码拿到票据后被设为管理员,票据作废", async () => {
+    const { auth, shared, adminSet } = await setupShared(storeCase.createAuth(), ["dingtalk:bob"]);
+    await expect(auth.login("13800000002", shared)).rejects.toThrow("账号或密码不正确");
+    expect(await auth.usesInitialPassword("dingtalk:bob")).toBe(false);
+    // 管理员重置:生成专属初始密码
+    const reset = await auth.resetFromConsole("dingtalk:admin", "dingtalk:bob");
+    expect(reset.kind).toBe("password");
+
+    const first = await auth.login("13800000001", shared);
+    if (first.kind !== "must_change") throw new Error("应该先改密码");
+    adminSet.add("dingtalk:alice");
+    await expect(auth.changeInitialPassword(first.ticket, "alice-own-pass")).rejects.toThrow("重新登录");
+  });
+
+  it("换一个统一初始密码:旧的不能再登录,用旧的拿到的票据作废;已经改过密码的人不受影响", async () => {
+    const { auth, shared, audit } = await setupShared(storeCase.createAuth());
+    const alice = await auth.login("13800000001", shared);
+    if (alice.kind !== "must_change") throw new Error("应该先改密码");
+    await auth.changeInitialPassword(alice.ticket, "alice-own-pass");
+    const bob = await auth.login("13800000002", shared);
+    if (bob.kind !== "must_change") throw new Error("应该先改密码");
+
+    const rotated = await auth.rotateInitialPassword("dingtalk:admin");
+    expect(rotated.password).not.toBe(shared);
+    expect((await auth.viewInitialPassword())?.password).toBe(rotated.password);
+    await expect(auth.changeInitialPassword(bob.ticket, "bob-own-pass")).rejects.toThrow("重新登录");
+    await expect(auth.login("13800000002", shared)).rejects.toThrow("账号或密码不正确");
+    expect((await auth.login("13800000002", rotated.password)).kind).toBe("must_change");
+    expect((await auth.login("13800000001", "alice-own-pass")).kind).toBe("session");
+    const events = await audit.list({ limit: 10 });
+    expect(events.find((e) => e.action === "password.initial")).toBeDefined();
+    expect(JSON.stringify(events)).not.toContain(rotated.password);
+  });
+
+  it("管理员重置员工密码:回到统一初始密码,原来的密码和登录会话失效,个人令牌不受影响", async () => {
+    const { auth, shared, audit } = await setupShared(storeCase.createAuth());
+    const first = await auth.login("13800000001", shared);
+    if (first.kind !== "must_change") throw new Error("应该先改密码");
+    const { sessionToken } = await auth.changeInitialPassword(first.ticket, "alice-own-pass");
+    const { token } = await auth.createToken("dingtalk:alice", "agent");
+    expect(await auth.sessionEpoch("dingtalk:alice")).toBeDefined();
+
+    expect(await auth.resetFromConsole("dingtalk:admin", "dingtalk:alice")).toEqual({ kind: "initial" });
+    expect(await auth.sessionUser(sessionToken)).toBeUndefined();
+    expect(await auth.sessionEpoch("dingtalk:alice")).toBeUndefined();
+    expect(await auth.tokenUser(token)).toBe("dingtalk:alice");
+    expect((await auth.passwordStatuses()).has("dingtalk:alice")).toBe(false);
+    await expect(auth.login("13800000001", "alice-own-pass")).rejects.toThrow("账号或密码不正确");
+    expect((await auth.login("13800000001", shared)).kind).toBe("must_change");
+    const reset = (await audit.list({ limit: 10 })).find((e) => e.action === "password.reset");
+    expect(reset?.detail).toMatchObject({ userId: "dingtalk:alice", shared: true });
+    await expect(auth.resetFromConsole("dingtalk:admin", "dingtalk:nobody")).rejects.toThrow("没有这个人");
+  });
+
+  it("离职后不能用统一初始密码登录;SECRETS_KEY 换了以后看不到明文,但还能登录,换一个后恢复", async () => {
+    const store = storeCase.createAuth();
+    const { auth, directory, shared } = await setupShared(store);
+    directory.replace(org({ aliceActive: false }));
+    await expect(auth.login("13800000001", shared)).rejects.toThrow("账号或密码不正确");
+    directory.replace(org());
+
+    const other = await setupShared(store, [], SecretBox.random());
+    expect(other.shared).toBeUndefined();
+    await expect(other.auth.viewInitialPassword()).rejects.toThrow("解不开");
+    expect((await other.auth.login("13800000001", shared)).kind).toBe("must_change");
+    const rotated = await other.auth.rotateInitialPassword("dingtalk:admin");
+    expect((await other.auth.viewInitialPassword())?.password).toBe(rotated.password);
+  });
+});
+
 /** 起一个完整的服务,用 fastify 的 inject 发请求 */
-async function server(options: { devAuth?: boolean; adminIds?: string[] } = {}) {
+async function server(options: { devAuth?: boolean; adminIds?: string[]; shared?: boolean } = {}) {
   const directory = new MemoryDirectory();
   const orgStore = new MemoryOrgStore();
   await orgStore.update(() => org());
@@ -332,7 +447,15 @@ async function server(options: { devAuth?: boolean; adminIds?: string[] } = {}) 
     uploadTtlMs: 60_000,
     secretBox: SecretBox.random(),
   });
-  const auth = new AuthService(new MemoryAuthStore(), directory);
+  const fixed = new Set(options.adminIds);
+  const auth = new AuthService(
+    new MemoryAuthStore(),
+    directory,
+    {},
+    undefined,
+    options.shared ? { box: SecretBox.random(), isAdmin: async (id) => fixed.has(id) || (await directory.isAdmin(id)) } : undefined,
+  );
+  await auth.initInitialPassword();
   const organization = new Organization(orgStore, directory, new AuditLog(new MemoryAuditStore(), directory), {
     fixedAdmins: new Set(options.adminIds),
     revokeAccess: async (id) => void (await auth.endAccess(id)),
@@ -503,6 +626,34 @@ describe("HTTP 入口的身份", () => {
     expect(viaToken.statusCode).toBe(403);
     const deactivateViaToken = await app.inject({ method: "POST", url: "/api/admin/users/dingtalk:alice/deactivate", headers: { authorization: `Bearer ${token}` } });
     expect(deactivateViaToken.statusCode).toBe(403);
+  });
+
+  it("统一初始密码:只有管理员能看、换(换要同源);重置员工回到统一初始密码,重置管理员生成专属的", async () => {
+    const { app, login, ORIGIN } = await server({ adminIds: ["dingtalk:bob"], shared: true });
+    const alice = await login();
+    expect((await app.inject({ method: "GET", url: "/api/admin/initial-password", headers: { cookie: alice } })).statusCode).toBe(403);
+
+    const bob = await login("13800000002");
+    const view = (await app.inject({ method: "GET", url: "/api/admin/initial-password", headers: { cookie: bob } })).json();
+    expect(view).toMatchObject({ enabled: true, password: expect.stringMatching(/^\w{4}-\w{4}-\w{4}$/) });
+    expect((await app.inject({ method: "POST", url: "/api/admin/initial-password/rotate", headers: { cookie: bob } })).statusCode).toBe(403);
+    const rotated = (await app.inject({ method: "POST", url: "/api/admin/initial-password/rotate", headers: { cookie: bob, ...ORIGIN } })).json();
+    expect(rotated.password).not.toBe(view.password);
+
+    const reset = await app.inject({ method: "POST", url: "/api/admin/users/dingtalk:alice/reset-password", headers: { cookie: bob, ...ORIGIN } });
+    expect(reset.json()).toEqual({ initial: true });
+    expect((await app.inject({ method: "GET", url: "/api/me", headers: { cookie: alice } })).statusCode).toBe(401);
+    const relogin = await app.inject({ method: "POST", url: "/auth/login", headers: ORIGIN, payload: { account: "13800000001", password: rotated.password } });
+    expect(relogin.json().mustChange).toBe(true);
+
+    const resetAdmin = await app.inject({ method: "POST", url: "/api/admin/users/dingtalk:bob/reset-password", headers: { cookie: bob, ...ORIGIN } });
+    expect(resetAdmin.json().password).toMatch(/^\w{4}-\w{4}-\w{4}$/);
+  });
+
+  it("没开统一初始密码时,管理接口返回 enabled: false", async () => {
+    const { app, login } = await server({ adminIds: ["dingtalk:bob"] });
+    const bob = await login("13800000002");
+    expect((await app.inject({ method: "GET", url: "/api/admin/initial-password", headers: { cookie: bob } })).json()).toEqual({ enabled: false });
   });
 
   it("管理员在控制台新建的人能登录;标记离职后登录会话和个人令牌立即失效;设为管理员后能进管理接口", async () => {

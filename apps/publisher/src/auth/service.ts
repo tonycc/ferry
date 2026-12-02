@@ -11,7 +11,8 @@ import {
   MAX_PASSWORD_LENGTH,
   verifyPassword,
 } from "./password";
-import type { AuthStore, PasswordRecord, PersonalToken } from "./store";
+import type { SecretBox } from "../secrets";
+import type { AuthStore, InitialPasswordRecord, PasswordRecord, PersonalToken } from "./store";
 
 export interface AuthConfig {
   /** 同一个账号连续输错几次后锁定 */
@@ -51,8 +52,23 @@ export type LoginResult =
   | { kind: "session"; sessionToken: string; expiresAt: Date }
   | { kind: "must_change"; ticket: string };
 
-/** 管理员人员页上一个人的密码状态 */
+/**
+ * 管理员人员页上一个人的密码状态:none 没有自己的密码(开了统一初始密码时,非管理员用它首次登录),
+ * initial 管理员给的专属初始密码还没改,set 已设置自己的密码
+ */
 export type PasswordStatus = "none" | "initial" | "set";
+
+/** 统一初始密码:加密明文用的 SecretBox,以及谁不能用它(管理员) */
+export interface InitialPasswordOptions {
+  box: SecretBox;
+  isAdmin: (userId: string) => Promise<boolean>;
+}
+
+/** 统一初始密码明文加密时的作用域(和应用密钥分开) */
+const INITIAL_SCOPE = ["__ferry__", "INITIAL_PASSWORD"] as const;
+
+/** 管理员在人员页上重置密码的结果:回到统一初始密码,或者是一个专属初始密码(只显示这一次) */
+export type ResetResult = { kind: "initial" } | { kind: "password"; password: string };
 
 /** 所有登录失败都用这一句:不透露账号是否存在、是否被锁定、是否已离职。次数和时长按配置写 */
 function loginFailedMessage(config: AuthConfig): string {
@@ -63,9 +79,12 @@ function loginFailedMessage(config: AuthConfig): string {
 /**
  * 手机号 + 密码登录,以及个人令牌。
  *
- * - 一期不接企业通讯录和消息平台,没有渠道给本人发验证码,所以用密码登录。初始密码由管理员在控制台生成并转交,
- *   用初始密码登录后必须先改成自己的密码:这时只拿到一张一次性的改密码票据,不签发登录会话,
+ * - 一期没有渠道给本人发验证码,所以用密码登录。没有自己密码的员工用统一初始密码首次登录(Ferry 自动生成,
+ *   管理员在人员页查看并告诉大家);平台管理员不能用统一初始密码,由另一位管理员生成专属初始密码或用命令行设置。
+ *   用初始密码(统一的或专属的)登录后必须先改成自己的密码:这时只拿到一张一次性的改密码票据,不签发登录会话,
  *   控制台、访问员工应用、个人令牌在改密码之前都用不了。
+ *   已知的限制:统一初始密码大家都知道,还没改密码的人,别人知道他的手机号就能抢先登录、设成自己的密码。
+ *   所以要提醒员工尽快登录改密码;发现被抢先时,管理员重置这个人的密码即可。
  * - 账号不存在、密码错误、已锁定、已离职,返回一样的错误,账号不存在时也算一次哈希,登录页不能用来探测谁是员工。
  *   输错次数按人计(手机号和工号算同一个人;已登录改密码时输错当前密码也算),不存在的账号按输入的账号计,同样会锁定。
  *   已知的限制:知道同事手机号的人可以故意输错,让对方 15 分钟内登录不了。
@@ -84,9 +103,10 @@ export class AuthService {
   private lastSweep = 0;
   /**
    * 改密码票据(只存哈希),短时间有效、只能用一次;重启后作废,重新登录一次即可。
-   * issuedFor 是签发时的密码哈希:密码在这之后变过(被重置、已经改过),票据就不能再用
+   * issuedFor 是签发时的密码哈希:密码在这之后变过(被重置、已经改过、统一初始密码换了),票据就不能再用。
+   * shared 表示是用统一初始密码登录的
    */
-  private readonly changeTickets = new Map<string, { userId: string; expiresAt: number; issuedFor: string }>();
+  private readonly changeTickets = new Map<string, { userId: string; expiresAt: number; issuedFor: string; shared: boolean }>();
   /**
    * 每个在用密码对应的网关会话代数(常驻内存,/authz O(1) 校验不查库):
    * 只有已设置正式密码(mustChange=false)的人才有值;改密码、重置为初始密码、离职删密码时同步更新或清除。
@@ -102,8 +122,65 @@ export class AuthService {
     config: Partial<AuthConfig> = {},
     /** 审计日志,记录密码和令牌的变化;不传时记在内存里(只有测试可以不传) */
     private readonly audit: AuditLog = memoryAuditLog(),
+    /** 不传时没有统一初始密码,没有密码的人登录不了(测试用) */
+    private readonly initial?: InitialPasswordOptions,
   ) {
     this.config = { ...DEFAULT_AUTH_CONFIG, ...config };
+  }
+
+  /** 启动时调用:还没有统一初始密码就生成一个 */
+  async initInitialPassword(): Promise<void> {
+    if (!this.initial || (await this.store.getInitialPassword())) return;
+    await this.store.createInitialPassword(await this.newInitialRecord(generateInitialPassword(), undefined));
+  }
+
+  /** 人员页上显示的统一初始密码;没开时返回 undefined */
+  async viewInitialPassword(): Promise<{ password: string; updatedAt: Date } | undefined> {
+    if (!this.initial) return undefined;
+    const record = await this.store.getInitialPassword();
+    if (!record) return undefined;
+    let password: string;
+    try {
+      password = this.initial.box.decrypt(...INITIAL_SCOPE, record.secret);
+    } catch {
+      // SECRETS_KEY 换过:哈希还能校验,但明文解不开了,只能换一个新的
+      throw new UserError("invalid_input", "统一初始密码解不开(SECRETS_KEY 可能换过),请点“换一个”重新生成");
+    }
+    return { password, updatedAt: record.updatedAt };
+  }
+
+  /**
+   * 换一个统一初始密码:旧的立即不能用(用旧的拿到、还没用掉的改密码票据也作废);已经改过密码的人不受影响
+   */
+  async rotateInitialPassword(actorId: string): Promise<{ password: string; updatedAt: Date }> {
+    if (!this.initial) throw new UserError("not_found", "没有开启统一初始密码");
+    const password = generateInitialPassword();
+    const record = await this.newInitialRecord(password, actorId);
+    await this.store.saveInitialPassword(record);
+    for (const [hash, entry] of this.changeTickets) if (entry.shared) this.changeTickets.delete(hash);
+    await this.audit.record(actorId, "password.initial", undefined, {});
+    return { password, updatedAt: record.updatedAt };
+  }
+
+  /** 这个人没有自己的密码时能不能用统一初始密码登录(开了统一初始密码、不是管理员) */
+  async usesInitialPassword(userId: string): Promise<boolean> {
+    return !!this.initial && !(await this.initial.isAdmin(userId));
+  }
+
+  private async newInitialRecord(password: string, by: string | undefined): Promise<InitialPasswordRecord> {
+    if (!this.initial) throw new Error("没有开启统一初始密码");
+    return {
+      hash: await hashPassword(password),
+      secret: this.initial.box.encrypt(...INITIAL_SCOPE, password),
+      updatedAt: this.config.now(),
+      ...(by ? { updatedBy: by } : {}),
+    };
+  }
+
+  /** 没有自己密码的人这次登录要校验的统一初始密码哈希;不能用时返回 undefined */
+  private async sharedHashFor(userId: string): Promise<string | undefined> {
+    if (!(await this.usesInitialPassword(userId))) return undefined;
+    return (await this.store.getInitialPassword())?.hash;
   }
 
   /** 用手机号(或工号)和密码登录 */
@@ -112,8 +189,11 @@ export class AuthService {
     const key = userId ? `user:${userId}` : accountKey(account);
     // 账号不存在时也查一次库(查不到),和账号存在时的耗时一致
     const record = await this.store.getPassword(userId ?? "");
+    // 没有自己的密码:用统一初始密码校验(管理员不行)
+    const sharedHash = !record && userId ? await this.sharedHashFor(userId) : undefined;
+    const checkHash = record?.hash ?? sharedHash;
     let ok = false;
-    if (record && password.length <= MAX_PASSWORD_LENGTH) ok = await verifyPassword(password, record.hash);
+    if (checkHash && password.length <= MAX_PASSWORD_LENGTH) ok = await verifyPassword(password, checkHash);
     else await burnPasswordCheck(password);
     if (ok && userId) ok = await this.directory.isActive(userId);
 
@@ -122,18 +202,19 @@ export class AuthService {
     const now = this.config.now().getTime();
     this.sweep(now);
     const locked = this.isLocked(key, now);
-    if (!ok || locked || !userId || !record) {
+    if (!ok || locked || !userId || !checkHash) {
       if (!locked) this.recordFailure(key, now);
       throw new UserError("unauthenticated", loginFailedMessage(this.config));
     }
     this.failures.delete(key);
 
-    if (record.mustChange) {
+    if (!record || record.mustChange) {
       const ticket = randomBytes(32).toString("base64url");
       this.changeTickets.set(hashToken(ticket), {
         userId,
         expiresAt: now + this.config.changeTicketTtlMs,
-        issuedFor: record.hash,
+        issuedFor: checkHash,
+        shared: !record,
       });
       return { kind: "must_change", ticket };
     }
@@ -150,21 +231,24 @@ export class AuthService {
       this.changeTickets.delete(hash);
       throw expired;
     }
-    // 签发之后密码变过(管理员重置了、或者已经用别的票据改过):这张票据作废
+    // 签发之后密码变过(管理员重置了、已经用别的票据改过、统一初始密码换了、被设为管理员):这张票据作废
     const current = await this.store.getPassword(entry.userId);
-    if (!current?.mustChange || current.hash !== entry.issuedFor) {
+    const valid = entry.shared
+      ? !current && (await this.sharedHashFor(entry.userId)) === entry.issuedFor
+      : !!current?.mustChange && current.hash === entry.issuedFor;
+    if (!valid) {
       this.changeTickets.delete(hash);
       throw expired;
     }
     checkNewPassword(newPassword);
-    if (await verifyPassword(newPassword, current.hash)) {
+    if (await verifyPassword(newPassword, entry.issuedFor)) {
       throw new UserError("invalid_input", "新密码不能和初始密码一样");
     }
     // 再确认一次票据还在(校验期间可能已经被同时提交的另一次用掉了)
     if (!this.changeTickets.delete(hash)) throw expired;
     this.clearTickets(entry.userId);
     await this.setPassword(entry.userId, newPassword, false, entry.userId);
-    await this.audit.record(entry.userId, "password.change", undefined, { initial: true });
+    await this.audit.record(entry.userId, "password.change", undefined, { initial: true, ...(entry.shared ? { shared: true } : {}) });
     return this.newSession(entry.userId);
   }
 
@@ -198,8 +282,8 @@ export class AuthService {
 
   /**
    * 标记离职时调用:作废登录会话、改密码票据和全部个人令牌,删掉密码。
-   * 离职期间这些本来就过不了在职检查;清掉是为了恢复在职后不会让旧密码、旧电脑上的旧令牌又能用,
-   * 要由管理员重新生成初始密码、本人重新领令牌。返回作废的令牌数
+   * 离职期间这些本来就过不了在职检查;清掉是为了恢复在职后不会让旧密码、旧电脑上的旧令牌又能用:
+   * 恢复后用统一初始密码重新登录、改密码(管理员要另一位管理员生成专属初始密码),本人重新领令牌。返回作废的令牌数
    */
   async endAccess(userId: string): Promise<number> {
     this.clearTickets(userId);
@@ -232,6 +316,24 @@ export class AuthService {
     const name = await this.directory.nameOf(userId);
     await this.audit.record(actorId, "password.reset", undefined, { userId, ...(name ? { name } : {}), ...(actorId ? {} : { via: "cli" }) });
     return password;
+  }
+
+  /**
+   * 管理员在人员页上重置密码:能用统一初始密码的人,删掉自己的密码、回到统一初始密码;
+   * 管理员(或没开统一初始密码时)生成专属初始密码。都会作废这个人的全部登录会话,下次登录后必须先改密码
+   */
+  async resetFromConsole(actorId: string, userId: string): Promise<ResetResult> {
+    if (!(await this.usesInitialPassword(userId))) return { kind: "password", password: await this.resetPassword(actorId, userId) };
+    if (!(await this.directory.isActive(userId))) throw new UserError("not_found", "组织架构里没有这个人,或者已离职");
+    this.clearTickets(userId);
+    this.epochGen++;
+    await this.store.deletePassword(userId);
+    this.epochGen++;
+    this.passwordEpochs.delete(userId);
+    await this.store.deleteSessionsOf(userId);
+    const name = await this.directory.nameOf(userId);
+    await this.audit.record(actorId, "password.reset", undefined, { userId, ...(name ? { name } : {}), shared: true });
+    return { kind: "initial" };
   }
 
   /**

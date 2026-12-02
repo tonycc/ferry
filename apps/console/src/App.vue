@@ -51,7 +51,7 @@ const groups: NavGroup[] = [
     admin: true,
     items: [
       { path: "/admin", label: "管理应用", hint: "全部应用的查看、停用、转交与删除", icon: markRaw(Files) },
-      { path: "/users", label: "人员", hint: "维护成员账号、初始密码与离职", icon: markRaw(User) },
+      { path: "/users", label: "人员", hint: "维护成员账号、密码与离职", icon: markRaw(User) },
       { path: "/departments", label: "部门", hint: "维护部门树与可见范围关系", icon: markRaw(OfficeBuilding) },
       { path: "/audit", label: "审计日志", hint: "追溯发布、停用与配置变更", icon: markRaw(Document) },
     ],

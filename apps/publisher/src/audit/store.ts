@@ -38,8 +38,13 @@ export const AUDIT_ACTIONS = [
   /** 个人令牌 */
   "token.create",
   "token.revoke",
-  /** 生成初始密码(管理员或命令行);detail.userId 是被重置的人 */
+  /**
+   * 重置密码(管理员或命令行);detail.userId 是被重置的人。
+   * detail.shared 为 true 表示回到统一初始密码,否则是生成了专属初始密码
+   */
   "password.reset",
+  /** 管理员换了一个统一初始密码(不记密码) */
+  "password.initial",
   /** 本人修改密码;detail.initial 为 true 表示首次登录时把初始密码改掉 */
   "password.change",
   /** 人员管理(管理员在控制台,或命令行建第一个管理员):detail.userId、detail.name 是被操作的人 */

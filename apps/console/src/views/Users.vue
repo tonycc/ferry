@@ -3,7 +3,16 @@ import { CopyDocument, Key, Plus, Refresh, Search } from "@element-plus/icons-vu
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
 import { useRouter } from "vue-router";
-import { api, ApiError, type AdminAppView, type AdminDepartment, type AdminOrg, type AdminUser, type DingTalkStatus } from "../api";
+import {
+  api,
+  ApiError,
+  type AdminAppView,
+  type AdminDepartment,
+  type AdminOrg,
+  type AdminUser,
+  type DingTalkStatus,
+  type InitialPasswordView,
+} from "../api";
 import { copyText } from "../clipboard";
 import DingTalkSyncBar from "../components/DingTalkSyncBar.vue";
 import StatusTag from "../components/StatusTag.vue";
@@ -30,11 +39,18 @@ const missing = computed(() => new Set(sync.value?.missingOnceIds ?? []));
 const locked = (u: AdminUser) => !!sync.value && u.dingtalk;
 const LOCKED_TIP = "从钉钉同步来的人员，请在钉钉里修改，下次同步后生效";
 
-const PASSWORD: Record<AdminUser["password"], [string, "info" | "warning" | "success"]> = {
-  none: ["没设密码", "info"],
-  initial: ["初始密码，未修改", "warning"],
-  set: ["已设置", "success"],
-};
+/** 统一初始密码;没开(服务没配 SECRETS_KEY)时 enabled 为 false */
+const initial = ref<InitialPasswordView>({ enabled: false });
+/** 这个人没有自己密码时能不能用统一初始密码首次登录(管理员不行) */
+const onShared = (u: AdminUser) => initial.value.enabled && !u.isAdmin;
+
+function passwordTag(u: AdminUser): [string, "info" | "warning" | "success", string?] {
+  if (u.password === "set") return ["已设置", "success"];
+  if (u.password === "initial") return ["专属初始密码", "warning", "管理员生成的专属初始密码，本人登录后要改"];
+  return onShared(u)
+    ? ["统一初始密码", "warning", "还没登录过：用统一初始密码首次登录，登录后要改成自己的密码"]
+    : ["没设密码", "info", u.isAdmin ? "管理员不能用统一初始密码，请生成专属初始密码" : undefined];
+}
 
 const departmentName = computed(() => new Map(departments.value.map((d) => [d.id, d.name])));
 const namesOf = (u: AdminUser) => u.departmentIds.map((id) => departmentName.value.get(id) ?? id);
@@ -103,7 +119,12 @@ const { currentPage, pageSize, total, pagedItems } = useLocalPagination(shown, [
 async function load(manual = false) {
   if (manual) refreshing.value = true;
   try {
-    const org = await api.get<AdminOrg>("/api/admin/org");
+    const [org, shared] = await Promise.all([
+      api.get<AdminOrg>("/api/admin/org"),
+      // 解不开(SECRETS_KEY 换过)时还是开着的,打开弹窗时再提示
+      api.get<InitialPasswordView>("/api/admin/initial-password").catch((err: Error) => ({ enabled: true as const, error: err.message })),
+    ]);
+    initial.value = shared;
     users.value = org.users;
     departments.value = org.departments;
     sync.value = org.dingtalk;
@@ -168,6 +189,16 @@ const handoffMessage = computed(() => {
 });
 
 async function reset(user: AdminUser) {
+  if (onShared(user)) {
+    const ok = await confirm(
+      `把 ${user.name} 的密码重置为统一初始密码：原来的密码立即失效，已经登录的地方都会退出；个人令牌不受影响。本人用统一初始密码登录后要改成自己的密码。`,
+      "重置密码",
+      "重置",
+    );
+    if (!ok) return;
+    await run(user, () => api.post(userPath(user, "/reset-password")), `已重置，${user.name} 用统一初始密码登录`);
+    return;
+  }
   const again = user.password !== "none";
   const ok = await confirm(
     again
@@ -223,7 +254,9 @@ async function deactivate(user: AdminUser) {
 
 async function reactivate(user: AdminUser) {
   const ok = await confirm(
-    `恢复 ${user.name} 为在职：还是原来的账号和应用，恢复后是普通员工。密码和个人令牌已经作废，要重新生成初始密码，本人登录后重新领令牌。`,
+    `恢复 ${user.name} 为在职：还是原来的账号和应用，恢复后是普通员工。密码和个人令牌已经作废，` +
+      (initial.value.enabled ? "本人用统一初始密码重新登录、改密码，" : "要重新生成初始密码，本人登录后") +
+      "重新领令牌。",
     "恢复在职",
     "恢复",
     "info",
@@ -248,6 +281,40 @@ function onCommand(user: AdminUser, command: string) {
   else if (command === "deactivate") void deactivate(user);
   else if (command === "reactivate") void reactivate(user);
 }
+
+// ---- 统一初始密码弹窗:查看、复制群公告、换一个 ----
+const sharedModal = reactive({ open: false, rotating: false });
+
+const announcement = computed(() => {
+  const password = initial.value.enabled ? initial.value.password : "";
+  return [
+    "Ferry 已开通，请尽快登录并修改密码：",
+    `- 登录地址：${location.origin}/login`,
+    "- 账号：你的手机号（或工号）",
+    `- 初始密码：${password ?? ""}`,
+    "首次登录后要改成你自己的密码。在你改密码之前，知道你手机号和这个初始密码的人都能登录你的账号，所以请今天就改。",
+  ].join("\n");
+});
+
+async function rotateShared() {
+  const ok = await confirm(
+    "换一个统一初始密码：旧的立即不能用，还没改过密码的人要用新的登录；已经改过密码的人不受影响。",
+    "换一个统一初始密码",
+    "换一个",
+  );
+  if (!ok) return;
+  sharedModal.rotating = true;
+  try {
+    initial.value = await api.post<InitialPasswordView>("/api/admin/initial-password/rotate");
+    ElMessage.success("已换成新的统一初始密码");
+  } catch (err) {
+    ElMessage.error((err as Error).message);
+  } finally {
+    sharedModal.rotating = false;
+  }
+}
+
+const notChanged = computed(() => users.value.filter((u) => u.active && u.password === "none" && onShared(u)).length);
 
 // ---- 新增和修改 ----
 const dialog = reactive({
@@ -292,6 +359,10 @@ async function save() {
     dialog.open = false;
     await load();
     const created = users.value.find((u) => u.id === id);
+    if (created && onShared(created)) {
+      ElMessage.success(`已添加 ${created.name}，用统一初始密码首次登录`);
+      return;
+    }
     if (created && (await confirm(`已添加 ${created.name}。现在给他生成初始密码吗？`, "已添加", "生成初始密码", "info"))) {
       const { password } = await api.post<{ password: string }>(userPath(created, "/reset-password"));
       showPassword(created, password);
@@ -335,6 +406,7 @@ onMounted(() => void load());
           </div>
           <div class="filter-bar">
             <DingTalkSyncBar v-if="sync" :status="sync" @synced="load()" />
+            <el-button v-if="initial.enabled" :icon="Key" @click="sharedModal.open = true">统一初始密码</el-button>
             <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
             <el-button type="primary" :icon="Plus" :disabled="loading || departments.length === 0" @click="openCreate">新增人员</el-button>
           </div>
@@ -401,8 +473,8 @@ onMounted(() => void load());
           </el-table-column>
           <el-table-column label="登录密码" width="155">
             <template #default="{ row }">
-              <StatusTag v-if="row.active" :type="PASSWORD[row.password as AdminUser['password']][1]">
-                {{ PASSWORD[row.password as AdminUser["password"]][0] }}
+              <StatusTag v-if="row.active" :type="passwordTag(row)[1]" :title="passwordTag(row)[2]">
+                {{ passwordTag(row)[0] }}
               </StatusTag>
               <span v-else class="muted">不能登录</span>
             </template>
@@ -410,7 +482,13 @@ onMounted(() => void load());
           <el-table-column width="260" align="right">
             <template #default="{ row }">
               <el-button size="small" :disabled="!!busy || locked(row)" :title="locked(row) ? LOCKED_TIP : undefined" @click="openEdit(row)">编辑</el-button>
-              <el-button v-if="row.active" size="small" :loading="busy === row.id" :disabled="!!busy && busy !== row.id" @click="reset(row)">
+              <el-button
+                v-if="row.active && !(onShared(row) && row.password === 'none')"
+                size="small"
+                :loading="busy === row.id"
+                :disabled="!!busy && busy !== row.id"
+                @click="reset(row)"
+              >
                 {{ row.password === "none" ? "生成初始密码" : "重置密码" }}
               </el-button>
               <el-dropdown trigger="click" :disabled="!!busy" @command="(c: string) => onCommand(row, c)">
@@ -467,6 +545,42 @@ onMounted(() => void load());
       </div>
       <template #footer>
         <el-button type="primary" @click="passwordModal.open = false">我已妥善记录</el-button>
+      </template>
+    </el-dialog>
+
+    <!-- 统一初始密码 -->
+    <el-dialog v-model="sharedModal.open" title="统一初始密码" width="min(500px, 92vw)">
+      <div class="pw-modal-body">
+        <el-alert
+          type="warning"
+          :closable="false"
+          show-icon
+          :title="`还没改过密码的人（现在 ${notChanged} 人）都用这个密码首次登录，登录后必须改成自己的。`"
+          description="改密码之前，知道他手机号和这个密码的人都能抢先登录，所以请提醒大家尽快登录。发现账号被别人抢先改了密码，给他重置密码即可。平台管理员不能用统一初始密码。"
+        />
+        <el-alert v-if="initial.enabled && initial.error" type="error" :closable="false" show-icon :title="initial.error" />
+        <template v-else-if="initial.enabled">
+          <div class="pw-display">
+            <div class="pw-display-label"><el-icon><Key /></el-icon> 统一初始密码</div>
+            <div class="pw-display-code">
+              <code>{{ initial.password }}</code>
+              <el-button type="primary" size="small" :icon="CopyDocument" @click="copyText(initial.password ?? '', '已复制统一初始密码')">
+                复制密码
+              </el-button>
+            </div>
+          </div>
+          <div class="handoff-box">
+            <div class="handoff-head">
+              <span>发到公司群的通知</span>
+              <el-button link type="primary" :icon="CopyDocument" @click="copyText(announcement, '已复制通知')">复制整段</el-button>
+            </div>
+            <pre>{{ announcement }}</pre>
+          </div>
+        </template>
+      </div>
+      <template #footer>
+        <el-button :loading="sharedModal.rotating" @click="rotateShared">换一个</el-button>
+        <el-button type="primary" @click="sharedModal.open = false">关闭</el-button>
       </template>
     </el-dialog>
 

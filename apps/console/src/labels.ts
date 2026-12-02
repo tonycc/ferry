@@ -92,6 +92,7 @@ export function auditTone(action: AuditAction): TagType {
     case "app.transfer":
     case "secret.set":
     case "password.reset":
+    case "password.initial":
     case "password.change":
     case "user.admin":
       return "warning";
@@ -117,7 +118,8 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "app.download": "下载代码",
   "token.create": "生成令牌",
   "token.revoke": "作废令牌",
-  "password.reset": "生成初始密码",
+  "password.reset": "重置密码",
+  "password.initial": "换统一初始密码",
   "password.change": "修改密码",
   "user.create": "新增人员",
   "user.update": "修改人员",
@@ -191,9 +193,13 @@ export function auditDetail(e: AuditEvent): string {
     case "token.revoke":
       return `令牌“${String(d.label ?? "")}”`;
     case "password.reset":
-      return `给 ${String(d.name ?? d.userId ?? "")} 生成初始密码${via(d)}`;
+      return d.shared
+        ? `把 ${String(d.name ?? d.userId ?? "")} 的密码重置为统一初始密码`
+        : `给 ${String(d.name ?? d.userId ?? "")} 生成专属初始密码${via(d)}`;
+    case "password.initial":
+      return "换了一个统一初始密码,旧的不能再用";
     case "password.change":
-      return d.via === "setup" ? `${String(d.name ?? d.userId ?? "")} 在设置向导里设置了密码` : d.initial ? "首次登录,把初始密码改成自己的" : "";
+      return d.via === "setup" ? `${String(d.name ?? d.userId ?? "")} 在设置向导里设置了密码` : d.initial ? `首次登录,把${d.shared ? "统一" : ""}初始密码改成自己的` : "";
     case "user.create":
       return `${String(d.name ?? d.userId ?? "")}${d.isAdmin ? ",设为管理员" : ""}${via(d)}`;
     case "user.update": {

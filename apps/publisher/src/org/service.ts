@@ -267,7 +267,7 @@ export class Organization {
 
   /**
    * 恢复在职(离职标错了,或者人回来了):还是原来的账号和应用,恢复后是普通员工;
-   * 密码和令牌已作废,要重新生成初始密码、重新领令牌
+   * 密码和令牌已作废:恢复后用统一初始密码重新登录、改密码(管理员要另一位管理员生成专属初始密码),重新领令牌
    */
   async reactivate(actorId: string, id: string): Promise<void> {
     const current = (await this.store.load())?.users.find((u) => u.id === id);

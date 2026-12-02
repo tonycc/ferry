@@ -1,6 +1,6 @@
 import { desc, eq, lte } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { AuthStore, PasswordRecord, PersonalToken, Session } from "../auth/store";
+import type { AuthStore, InitialPasswordRecord, PasswordRecord, PersonalToken, Session } from "../auth/store";
 import * as schema from "./schema";
 
 export class PostgresAuthStore implements AuthStore {
@@ -28,6 +28,27 @@ export class PostgresAuthStore implements AuthStore {
 
   async deletePassword(userId: string) {
     await this.db.delete(schema.userPasswords).where(eq(schema.userPasswords.userId, userId));
+  }
+
+  async getInitialPassword(): Promise<InitialPasswordRecord | undefined> {
+    const [row] = await this.db.select().from(schema.initialPassword).where(eq(schema.initialPassword.id, 1));
+    return row && toInitial(row);
+  }
+
+  async saveInitialPassword(record: InitialPasswordRecord) {
+    const values = { hash: record.hash, secret: record.secret, updatedAt: record.updatedAt, updatedBy: record.updatedBy ?? null };
+    await this.db
+      .insert(schema.initialPassword)
+      .values({ id: 1, ...values })
+      .onConflictDoUpdate({ target: schema.initialPassword.id, set: values });
+  }
+
+  async createInitialPassword(record: InitialPasswordRecord) {
+    const values = { hash: record.hash, secret: record.secret, updatedAt: record.updatedAt, updatedBy: record.updatedBy ?? null };
+    await this.db.insert(schema.initialPassword).values({ id: 1, ...values }).onConflictDoNothing();
+    const stored = await this.getInitialPassword();
+    if (!stored) throw new Error("统一初始密码写入后读不到");
+    return stored;
   }
 
   async saveSession(s: Session) {
@@ -84,4 +105,8 @@ function toPassword(row: typeof schema.userPasswords.$inferSelect): PasswordReco
 
 function toToken(row: typeof schema.personalTokens.$inferSelect): PersonalToken {
   return { ...row, lastUsedAt: row.lastUsedAt ?? undefined, revokedAt: row.revokedAt ?? undefined };
+}
+
+function toInitial(row: typeof schema.initialPassword.$inferSelect): InitialPasswordRecord {
+  return { hash: row.hash, secret: row.secret, updatedAt: row.updatedAt, ...(row.updatedBy ? { updatedBy: row.updatedBy } : {}) };
 }
