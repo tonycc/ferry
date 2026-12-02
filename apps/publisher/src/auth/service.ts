@@ -189,8 +189,10 @@ export class AuthService {
     const key = userId ? `user:${userId}` : accountKey(account);
     // 账号不存在时也查一次库(查不到),和账号存在时的耗时一致
     const record = await this.store.getPassword(userId ?? "");
-    // 没有自己的密码:用统一初始密码校验(管理员不行)
-    const sharedHash = !record && userId ? await this.sharedHashFor(userId) : undefined;
+    // 没有自己的密码:用统一初始密码校验(管理员不行)。
+    // 不管账号存不存在、有没有密码都查一遍,各种情况的查询一样,不能从耗时看出谁是还没登录过的员工
+    const candidate = await this.sharedHashFor(userId ?? "");
+    const sharedHash = !record && userId ? candidate : undefined;
     const checkHash = record?.hash ?? sharedHash;
     let ok = false;
     if (checkHash && password.length <= MAX_PASSWORD_LENGTH) ok = await verifyPassword(password, checkHash);
@@ -246,8 +248,10 @@ export class AuthService {
     }
     // 再确认一次票据还在(校验期间可能已经被同时提交的另一次用掉了)
     if (!this.changeTickets.delete(hash)) throw expired;
+    // 统一初始密码:只在这个人还没有密码时写入。两个人同时用统一初始密码登录同一个账号、同时提交时,
+    // 后到的那次不能覆盖先到的(否则抢先的人会悄悄换掉本人刚设的密码)
+    if (!(await this.setPassword(entry.userId, newPassword, false, entry.userId, { onlyIfNone: entry.shared }))) throw expired;
     this.clearTickets(entry.userId);
-    await this.setPassword(entry.userId, newPassword, false, entry.userId);
     await this.audit.record(entry.userId, "password.change", undefined, { initial: true, ...(entry.shared ? { shared: true } : {}) });
     return this.newSession(entry.userId);
   }
@@ -430,7 +434,14 @@ export class AuthService {
     for (const [hash, entry] of this.changeTickets) if (entry.userId === userId) this.changeTickets.delete(hash);
   }
 
-  private async setPassword(userId: string, password: string, mustChange: boolean, by: string | undefined) {
+  /** 写入密码并更新网关会话代数。onlyIfNone 时这个人已经有密码就不写,返回 false */
+  private async setPassword(
+    userId: string,
+    password: string,
+    mustChange: boolean,
+    by: string | undefined,
+    options: { onlyIfNone?: boolean } = {},
+  ): Promise<boolean> {
     this.epochGen++;
     const record: PasswordRecord = {
       userId,
@@ -439,11 +450,19 @@ export class AuthService {
       updatedAt: this.config.now(),
       updatedBy: by,
     };
-    await this.store.savePassword(record);
+    if (options.onlyIfNone) {
+      if (!(await this.store.createPassword(record))) {
+        this.epochGen++;
+        return false;
+      }
+    } else {
+      await this.store.savePassword(record);
+    }
     this.epochGen++;
     const epoch = passwordEpochOf(record);
     if (epoch) this.passwordEpochs.set(userId, epoch);
     else this.passwordEpochs.delete(userId);
+    return true;
   }
 
   private async newSession(userId: string): Promise<{ sessionToken: string; expiresAt: Date }> {

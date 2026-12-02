@@ -22,6 +22,15 @@ export class PostgresAuthStore implements AuthStore {
       });
   }
 
+  async createPassword(p: PasswordRecord) {
+    const inserted = await this.db
+      .insert(schema.userPasswords)
+      .values({ ...p, updatedBy: p.updatedBy ?? null })
+      .onConflictDoNothing()
+      .returning({ userId: schema.userPasswords.userId });
+    return inserted.length > 0;
+  }
+
   async listPasswords() {
     return (await this.db.select().from(schema.userPasswords)).map(toPassword);
   }

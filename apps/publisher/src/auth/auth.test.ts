@@ -377,6 +377,50 @@ describe.each(storeCases("ferry_test_auth_shared"))("统一初始密码:$name", 
     await expect(auth.changeInitialPassword(first.ticket, "alice-own-pass")).rejects.toThrow("重新登录");
   });
 
+  it("两个人同时用统一初始密码登录同一个账号、同时提交新密码:只有一个生效,另一个要重新登录", async () => {
+    const { auth, shared } = await setupShared(storeCase.createAuth());
+    const a = await auth.login("13800000001", shared);
+    const b = await auth.login("13800000001", shared);
+    if (a.kind !== "must_change" || b.kind !== "must_change") throw new Error("应该先改密码");
+    const results = await Promise.allSettled([
+      auth.changeInitialPassword(a.ticket, "first-pass-1"),
+      auth.changeInitialPassword(b.ticket, "second-pass-2"),
+    ]);
+    const won = results.filter((r) => r.status === "fulfilled");
+    expect(won).toHaveLength(1);
+    const lost = results.find((r) => r.status === "rejected") as PromiseRejectedResult;
+    expect(String(lost.reason)).toContain("重新登录");
+    // 生效的那个密码能登录,另一个不能
+    const winner = results[0]!.status === "fulfilled" ? "first-pass-1" : "second-pass-2";
+    const loser = winner === "first-pass-1" ? "second-pass-2" : "first-pass-1";
+    expect((await auth.login("13800000001", winner)).kind).toBe("session");
+    await expect(auth.login("13800000001", loser)).rejects.toThrow("账号或密码不正确");
+  });
+
+  it("登录时不管账号存不存在、有没有密码,都做同样的查询", async () => {
+    const store = storeCase.createAuth();
+    const { auth, shared } = await setupShared(store);
+    const reads: string[] = [];
+    const getInitial = store.getInitialPassword.bind(store);
+    store.getInitialPassword = async () => {
+      reads.push("initial");
+      return getInitial();
+    };
+    const first = await auth.login("13800000001", shared);
+    if (first.kind !== "must_change") throw new Error("应该先改密码");
+    await auth.changeInitialPassword(first.ticket, "alice-own-pass");
+    reads.length = 0;
+    await expect(auth.login("13900000000", "whatever-pass")).rejects.toThrow("账号或密码不正确");
+    const unknown = reads.length;
+    reads.length = 0;
+    await expect(auth.login("13800000001", "wrong-pass-1")).rejects.toThrow("账号或密码不正确");
+    const withPassword = reads.length;
+    reads.length = 0;
+    await expect(auth.login("13800000002", "wrong-pass-1")).rejects.toThrow("账号或密码不正确");
+    expect([unknown, withPassword]).toEqual([reads.length, reads.length]);
+    expect(reads.length).toBe(1);
+  });
+
   it("换一个统一初始密码:旧的不能再登录,用旧的拿到的票据作废;已经改过密码的人不受影响", async () => {
     const { auth, shared, audit } = await setupShared(storeCase.createAuth());
     const alice = await auth.login("13800000001", shared);
