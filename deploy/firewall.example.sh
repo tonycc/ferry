@@ -50,8 +50,13 @@ collect_dns() {
   fi | sort -u
 }
 
-DNS_V4="$(printf '%s\n%s\n' "$(collect_dns 4)" "${ALLOW_DNS_V4//,/ }" | awk 'NF' | sort -u)"
-DNS_V6="$(printf '%s\n%s\n' "$(collect_dns 6)" "${ALLOW_DNS_V6//,/ }" | awk 'NF' | sort -u)"
+ALLOW_DNS_V4_LIST="${ALLOW_DNS_V4:-}"
+ALLOW_DNS_V4_LIST="${ALLOW_DNS_V4_LIST//,/ }"
+ALLOW_DNS_V6_LIST="${ALLOW_DNS_V6:-}"
+ALLOW_DNS_V6_LIST="${ALLOW_DNS_V6_LIST//,/ }"
+
+DNS_V4="$(printf '%s\n%s\n' "$(collect_dns 4)" "$ALLOW_DNS_V4_LIST" | tr ' \t' '\n' | awk 'NF' | sort -u)"
+DNS_V6="$(printf '%s\n%s\n' "$(collect_dns 6)" "$ALLOW_DNS_V6_LIST" | tr ' \t' '\n' | awk 'NF' | sort -u)"
 
 # 准备临时链:所有规则先写入 *-TMP,全部成功后再由 commit_chain 原子重命名切换,避免参数写错时留下半截 Fail-Open 链
 prepare_tmp_chain() {
