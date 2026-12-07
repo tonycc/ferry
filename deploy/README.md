@@ -143,17 +143,17 @@ docker buildx build --platform linux/amd64 -t ferry:2026-11-22 --load .
 
 镜像可以推到内部镜像仓库,或者导出成文件拷到服务器上导入(见下面“服务器连不上镜像仓库时”)。镜像标签用日期或版本号,不要只用 latest,回退时才知道换回哪个。
 
-**发布到 ghcr.io**:在 GitHub 上推一个 `v` 开头的标签,Actions 会构建 x86 和 ARM 两种架构的镜像,推到 `ghcr.io/tonycc/ferry:<标签>`
-(`.github/workflows/publish-image.yml`,约十几分钟):
+**发布到 ghcr.io**:支持两种方式触发 `.github/workflows/publish-image.yml`(先跑一遍 CI,通过后构建 x86 和 ARM 两种架构的镜像推到 `ghcr.io/tonycc/ferry:<版本>`,镜像推成功后再自动创建 GitHub Release 及变更说明):
+
+1. **在 GitHub Actions 页面一键发布(推荐)**:打开 “Publish image” → “Run workflow”,保持 `mode: release`,`version` 留空会自动按北京时间当天生成 `vYYYY.MM.DD.N`(也可手填版本号);仅需试验分支镜像时把 `mode` 改为 `test`(不打 tag、不建 Release)。
+2. **命令行推送 `v` 开头的标签**:
 
 ```bash
 git tag v2026.11.26
 git push origin v2026.11.26
 ```
 
-发布前会先跑一遍 CI(类型检查、测试、镜像能启动),不通过就不发布。不发 `latest`,服务器上写明版本。
-第一次发布之前,先在 GitHub 的 Actions 页面手动运行一次 “Publish image”(镜像标签是分支名,只用于试验),确认 ARM 镜像也能构建
-(平时的 CI 只构建 x86)。仓库是公开的,镜像拉取不用登录;第一次发布后到 GitHub 上这个包的设置(Package settings)里
+不发 `latest`,服务器上写明版本。仓库是公开的,镜像拉取不用登录;第一次发布后到 GitHub 上这个包的设置(Package settings)里
 确认可见性是 Public,是 Private 的话改成 Public(只要改一次)。服务器在国内、访问 `ghcr.io` 慢或连不上时,
 按下面导出成文件拷过去,或者推到国内的镜像仓库。
 

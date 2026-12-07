@@ -1,11 +1,10 @@
-# 发布 Ferry 的部署镜像到 GitHub 的镜像仓库(ghcr.io/tonycc/ferry),服务器上用 install.sh 时直接拉:
-#   sudo FERRY_IMAGE=ghcr.io/tonycc/ferry:v2026.11.26 ./install.sh
+# 发布 Ferry 的部署镜像到 GitHub 的镜像仓库(ghcr.io/tonycc/ferry),服务器上用 upgrade.sh 或 install.sh 拉取:
+#   sudo ./upgrade.sh v2026.12.07.1
 #
-# 推送 v 开头的标签时发布,镜像标签和 git 标签一样(不发 latest:服务器上要写明版本,回退时才知道换回哪个)。
-# 也可以在 Actions 页面手动运行,镜像标签是所选的分支名(只用于试验)。
-# x86(amd64)和 ARM(arm64)两种架构都构建;gitleaks 在 Dockerfile 里按架构下载并校验。
-# 平时的 CI 只构建 x86:第一次打标签发布之前,先在 Actions 页面手动运行一次,确认 ARM 也能构建。
-# 先跑一遍 CI(类型检查、测试、镜像能启动),通过了才发布。
+# 两种正式发布方式(均先跑完 CI,再构建推送 amd64 + arm64 镜像,镜像推成功后再创建 git tag 与 GitHub Release):
+# 1. 推送 v 开头的正式标签(如 git tag v2026.12.07.1 && git push origin v2026.12.07.1);
+# 2. 在 Actions 页面手动运行(默认 mode=release,留空 version 会按北京时间当天自动递增生成 vYYYY.MM.DD.N)。
+# 仅需构建分支试验镜像(不打 tag、不建 Release)时,手动运行时把 mode 改为 test。
 # 第三方步骤都锁定到具体提交(这个流程能往镜像仓库推镜像),升级时连同注释里的版本号一起改。
 name: Publish image
 
@@ -13,11 +12,22 @@ on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "release: 发布正式版本(推镜像并自动打 tag / 建 Release); test: 仅构建分支试验镜像"
+        type: choice
+        default: release
+        options:
+          - release
+          - test
+      version:
+        description: "正式版本号(如 v2026.12.07.1); 留空则按北京时间当天自动生成 vYYYY.MM.DD.N(仅 release 模式有效)"
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
-  # 往 ghcr.io 推镜像;用 Actions 自带的令牌,不需要另外的密钥
-  packages: write
 
 jobs:
   ci:
@@ -27,8 +37,23 @@ jobs:
     needs: ci
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    permissions:
+      # 镜像推送成功后自动打 tag 并创建 GitHub Release
+      contents: write
+      # 往 ghcr.io 推镜像;用 Actions 自带的令牌,不需要另外的密钥
+      packages: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          # 需要完整标签列表以自动递增生成当天版本号
+          fetch-depth: 0
+
+      - name: Resolve release version
+        id: version
+        env:
+          INPUT_MODE: ${{ inputs.mode }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: node scripts/resolve-release-version.mjs
 
       # 在 x86 的机器上构建 arm64 镜像要用 QEMU 模拟
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
@@ -40,25 +65,49 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      # 镜像名必须小写;标签取 git 标签名(手动运行时是分支名)。
-      # 同时写上 org.opencontainers.image.source,ghcr.io 据此把镜像和这个仓库关联起来
-      - id: meta
-        uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
-        with:
-          images: ghcr.io/${{ github.repository_owner }}/ferry
-          tags: |
-            type=ref,event=tag
-            type=ref,event=branch
-
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ steps.meta.outputs.tags }}
-          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.version.outputs.image }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ steps.version.outputs.version }}
+            org.opencontainers.image.revision=${{ github.sha }}
           build-args: |
-            FERRY_VERSION=${{ github.ref_name }}
+            FERRY_VERSION=${{ steps.version.outputs.version }}
             FERRY_COMMIT=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      # 镜像推成功后再创建 tag 和 GitHub Release,确保“检查更新”看到的版本一定已在 ghcr.io 可拉取
+      - name: Create GitHub Release
+        if: steps.version.outputs.is_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            echo "Release $VERSION 已存在,跳过创建"
+          else
+            gh release create "$VERSION" --target "$TARGET_SHA" --title "$VERSION" --generate-notes
+          fi
+
+      - name: Summary
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          IMAGE: ${{ steps.version.outputs.image }}
+          IS_RELEASE: ${{ steps.version.outputs.is_release }}
+        run: |
+          {
+            echo "### Ferry 镜像发布完成"
+            echo "- 版本: \`$VERSION\`"
+            echo "- 镜像: \`$IMAGE\`"
+            if [ "$IS_RELEASE" = "true" ]; then
+              echo "- 升级命令: \`cd /opt/ferry/deploy && sudo ./upgrade.sh $VERSION\`"
+            else
+              echo "- 类型: 分支试验镜像(未创建 tag / Release)"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
