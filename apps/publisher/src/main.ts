@@ -44,6 +44,7 @@ import { SelfCheck } from "./setup/selfcheck";
 import { servedCertificate } from "./setup/served";
 import { SetupWizard } from "./setup/wizard";
 import { describeDatabase, formatStartupSummary, prettyLogStream, StartupNotices, useColor } from "./terminal";
+import { UpdateChecker } from "./update/checker";
 
 const config = loadConfig();
 
@@ -303,10 +304,21 @@ const certificates = instance.publicUrl
     })
   : undefined;
 
+const updates = new UpdateChecker({
+  currentVersion: config.FERRY_VERSION,
+  currentCommit: config.FERRY_COMMIT,
+  enabled: config.UPDATE_CHECK_ENABLED === "true",
+  repo: config.UPDATE_CHECK_REPO,
+  apiUrl: config.UPDATE_CHECK_API_URL,
+  imageRepo: config.FERRY_IMAGE_REPO,
+});
+
 const setupService = new SetupService(setupStore);
 const server = buildServer(service, identity, {
   logStream: pretty ? prettyLogStream() : undefined,
   certificates,
+  updates,
+  version: config.FERRY_VERSION,
   maxArchiveBytes: config.MAX_ARCHIVE_MB * 1024 * 1024,
   gateway,
   auth: {
@@ -404,6 +416,21 @@ if (certificates && (instance.initialized || instance.switched) && config.FERRY_
     void certificates.remind((m) => alerts.send(m)).catch((err: Error) => server.log.error(`检查证书到期失败: ${err.message}`));
   setTimeout(remind, 60_000).unref();
   setInterval(remind, 24 * 3600_000).unref();
+}
+
+// 后台低频检查新版本(生产版本且开启检查时):启动 2 分钟后静默查一次,之后每 24 小时一次;失败不发告警
+if (config.UPDATE_CHECK_ENABLED === "true" && config.FERRY_VERSION !== "dev") {
+  const checkUpdate = () =>
+    void updates
+      .check()
+      .then((res) => {
+        if (res.status === "update_available" && res.latestVersion) {
+          server.log.info(`发现 Ferry 新版本 ${res.latestVersion}(当前 ${res.currentVersion})`);
+        }
+      })
+      .catch(() => {});
+  setTimeout(checkUpdate, 120_000).unref();
+  setInterval(checkUpdate, 24 * 3600_000).unref();
 }
 
 // 冷却期内被压下的告警,冷却期过了还没被新告警带出去的,单独补发

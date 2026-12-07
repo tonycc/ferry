@@ -45,10 +45,14 @@ RUN set -eu; \
 
 # ---- 运行镜像 ----
 FROM ${NODE_IMAGE}
+ARG FERRY_VERSION=dev
+ARG FERRY_COMMIT=
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=8080 \
-    ARCHIVE_DIR=/data/archives
+    ARCHIVE_DIR=/data/archives \
+    FERRY_VERSION=${FERRY_VERSION} \
+    FERRY_COMMIT=${FERRY_COMMIT}
 WORKDIR /app
 COPY --from=gitleaks /usr/local/bin/gitleaks /usr/local/bin/gitleaks
 # 运行时的目录结构和仓库一样:发布服务按相对路径找控制台、模板和数据库迁移

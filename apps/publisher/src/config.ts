@@ -146,6 +146,18 @@ const envSchema = z.object({
    * 部署时放在数据卷上,容器重建后还在
    */
   SETUP_CODE_FILE: z.string().default("./data/state/setup-code"),
+  /** 当前运行版本(构建镜像时注入,本地开发为 dev) */
+  FERRY_VERSION: z.string().default("dev"),
+  /** 当前构建对应的 git 提交哈希(构建镜像时注入) */
+  FERRY_COMMIT: z.string().optional(),
+  /** 是否允许检查远端新版本;纯离线内网可设为 false 关闭所有版本检查外联 */
+  UPDATE_CHECK_ENABLED: z.enum(["true", "false"]).default("true"),
+  /** 版本检查目标 GitHub 仓库(owner/repo) */
+  UPDATE_CHECK_REPO: z.string().regex(/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/).default("tonycc/ferry"),
+  /** GitHub API 根地址,可在测试或企业代理环境替换 */
+  UPDATE_CHECK_API_URL: z.string().default("https://api.github.com"),
+  /** 升级命令使用的默认镜像仓库前缀,默认 ghcr.io/<UPDATE_CHECK_REPO> */
+  FERRY_IMAGE_REPO: z.string().optional(),
 });
 // PUBLIC_URL 什么时候必须设:要看是否已完成设置向导(数据库里的配置),在 setup/instance.ts 的 checkInstance 里检查
 

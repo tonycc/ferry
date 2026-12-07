@@ -12,6 +12,7 @@ import {
   Lock,
   Menu,
   OfficeBuilding,
+  Refresh,
   Search,
   User,
 } from "@element-plus/icons-vue";
@@ -20,6 +21,7 @@ import { type Component, computed, markRaw, onBeforeUnmount, onMounted, reactive
 import { useRoute, useRouter } from "vue-router";
 import { api, type AppView } from "./api";
 import { certificateStatus, loadCertificateStatus } from "./certificate";
+import { loadUpdateStatus, updateStatus } from "./update";
 import AppAvatar from "./components/AppAvatar.vue";
 import FerryLogo from "./components/FerryLogo.vue";
 import StatusTag from "./components/StatusTag.vue";
@@ -62,6 +64,7 @@ const groups: NavGroup[] = [
     items: [
       { path: "/dingtalk", label: "钉钉", hint: "配置钉钉应用、预览并开启通讯录同步", icon: markRaw(Connection) },
       { path: "/certificate", label: "证书", hint: "查看到期状态与上传泛域名证书", icon: markRaw(Lock) },
+      { path: "/update", label: "系统更新", hint: "查看当前版本、检查新版本与获取升级命令", icon: markRaw(Refresh) },
     ],
   },
 ];
@@ -164,7 +167,12 @@ onMounted(async () => {
   window.addEventListener("keydown", onGlobalKeydown);
   await loadMe().catch((err: Error) => ElMessage.error(err.message));
   // 本机开发没有正式地址时没有证书页(接口 404),不提醒
-  if (me.value?.isAdmin) await loadCertificateStatus().catch(() => undefined);
+  if (me.value?.isAdmin) {
+    await Promise.all([
+      loadCertificateStatus().catch(() => undefined),
+      loadUpdateStatus().catch(() => undefined),
+    ]);
+  }
 });
 
 onBeforeUnmount(() => {
@@ -241,6 +249,10 @@ function onUserCommand(command: string) {
               v-if="item.path === '/certificate' && certificateStatus && (certificateStatus.level === 'expired' || certificateStatus.level === 'urgent' || certificateStatus.level === 'expiring')"
               class="nav-dot"
               :class="certificateStatus.level === 'expiring' ? 'warn' : 'danger'"
+            />
+            <span
+              v-else-if="item.path === '/update' && updateStatus?.status === 'update_available'"
+              class="nav-dot info"
             />
           </router-link>
         </div>
@@ -484,6 +496,7 @@ function onUserCommand(command: string) {
 }
 .nav-dot.warn { background: var(--color-warning); }
 .nav-dot.danger { background: var(--color-danger); }
+.nav-dot.info { background: var(--color-brand); }
 
 .help-card {
   margin: 12px;

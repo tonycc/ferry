@@ -77,7 +77,7 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      - run: docker build -t ferry:ci .
+      - run: docker build --build-arg FERRY_VERSION=ci --build-arg FERRY_COMMIT=${{ github.sha }} -t ferry:ci .
       - name: Start the image and check /healthz
         run: |
           docker run -d --name ferry-ci -p 127.0.0.1:8080:8080 -e PUBLIC_URL=http://127.0.0.1:8080 ferry:ci
