@@ -17,6 +17,7 @@
 | `docker-compose.yml` | Ferry 和它自己的 PostgreSQL |
 | `.env.example` | 配置模板,复制为 `.env` 后填写 |
 | `install.sh` | 安装命令:装 Docker、Dokploy 和 Ferry,打印设置向导的地址和设置码 |
+| `upgrade.sh` | 安全升级脚本:自动备份数据库、切换镜像、健康检查,启动失败自动回滚 |
 | `set-password.sh` | 建第一个平台管理员,或给某人生成初始密码 |
 | `firewall.example.sh` | 防火墙示例(未验证) |
 
@@ -280,13 +281,22 @@ docker compose logs -f ferry | grep '告警'
 **人员和部门**:在控制台“人员”“部门”页维护,改了立即生效。员工离职时在“人员”页标记离职(立即不能登录、令牌失效),
 他负责的应用照常运行,不需要的在“管理全部应用”里停用或删除。所有管理员都被取消或离职时,用 `./set-password.sh <手机号> --name <姓名>` 重新设一位。
 
-**升级**:构建或拉取新镜像,改 `.env` 里的 `FERRY_IMAGE`,然后:
+**升级**:平台管理员可在控制台“系统配置 → 系统更新”页面查看当前版本、检查远端最新版本并复制升级命令。在服务器的 `deploy/` 目录推荐使用安全升级脚本:
+
+```bash
+# 自动查询最新正式版并升级(或在后面指定版本号,例如 sudo ./upgrade.sh v2026.12.07.1)
+sudo ./upgrade.sh
+```
+
+脚本会自动完成:① 备份 PostgreSQL 数据库到 `deploy/backups/` → ② 检查本机或拉取目标镜像 → ③ 原子更新 `.env` 中的 `FERRY_IMAGE` → ④ 重建 `ferry` 容器并等待健康检查通过;若新版本健康检查失败,会自动回滚回旧镜像并输出备份路径。离线服务器先 `docker load` 导入新镜像后再运行 `sudo ./upgrade.sh <版本号>` 即可(会自动跳过拉取)。
+
+也可手动升级:构建或拉取新镜像,改 `.env` 里的 `FERRY_IMAGE`,先按下面备份数据库,然后:
 
 ```bash
 docker compose up -d ferry
 ```
 
-新版本启动时自动执行数据库迁移。升级前先按下面备份数据库。
+新版本启动时自动执行数据库迁移。若服务器长期处于纯离线内网、不希望 Ferry 访问 GitHub 检查新版本,可在 `.env` 中设置 `UPDATE_CHECK_ENABLED=false`。
 
 从 2026-11 下旬之前的版本升级时:compose 里 Ferry 的路由改成了兜底路由(`docker compose up -d` 时一起更新),
 `.env` 里的 `FERRY_HOST`、`FERRY_ENTRYPOINT`、`FERRY_TLS` 不再使用,可以删掉,留着也没有影响。

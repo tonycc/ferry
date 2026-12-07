@@ -13,6 +13,7 @@ export const router = createRouter({
     { path: "/users", component: () => import("./views/Users.vue"), meta: { title: "人员" } },
     { path: "/departments", component: () => import("./views/Departments.vue"), meta: { title: "部门" } },
     { path: "/dingtalk", component: () => import("./views/DingTalk.vue"), meta: { title: "钉钉" } },
+    { path: "/update", component: () => import("./views/Update.vue"), meta: { title: "系统更新" } },
     { path: "/:rest(.*)*", redirect: "/apps" },
   ],
 });

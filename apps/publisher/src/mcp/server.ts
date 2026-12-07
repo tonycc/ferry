@@ -21,8 +21,8 @@ export function agentGuide(consoleUrl: string): string {
  * 给 agent 用的 MCP 工具。每个请求按当前登录用户建一个实例,
  * 所以工具里拿不到、也不需要任何平台凭据。
  */
-export function createMcpServer(service: PublisherService, user: User): McpServer {
-  const server = new McpServer({ name: "ferry", version: "0.0.0" }, { instructions: agentGuide(service.consoleUrl()) });
+export function createMcpServer(service: PublisherService, user: User, version = "0.0.0"): McpServer {
+  const server = new McpServer({ name: "ferry", version }, { instructions: agentGuide(service.consoleUrl()) });
 
   server.registerTool(
     "list_templates",

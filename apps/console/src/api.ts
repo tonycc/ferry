@@ -358,3 +358,18 @@ export interface CertificateInstallResult {
   /** 同时切到了 https,Ferry 正在重启 */
   switchedTo?: string;
 }
+
+/** 系统更新状态(只给平台管理员) */
+export interface UpdateStatus {
+  currentVersion: string;
+  currentCommit?: string;
+  imageRepo: string;
+  checkEnabled: boolean;
+  status: "up_to_date" | "update_available" | "unknown" | "disabled" | "unchecked" | "error";
+  latestVersion?: string;
+  publishedAt?: string;
+  releaseUrl?: string;
+  releaseNotes?: string;
+  checkedAt?: string;
+  error?: string;
+}

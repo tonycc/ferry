@@ -13,6 +13,8 @@ import type { AuthService } from "../auth/service";
 import { registerAuthRoutes, type AuthRouteOptions } from "./auth-routes";
 import { registerConsole } from "./console";
 import { registerCertificateRoutes } from "./certificate-routes";
+import { registerUpdateRoutes } from "./update-routes";
+import type { UpdateChecker } from "../update/checker";
 import { type HostFilterOptions, registerHostFilter } from "./host-filter";
 import { registerSetupGate, registerSetupRoutes, type SetupRouteOptions } from "./setup-routes";
 import type { Gateway } from "../gateway/gateway";
@@ -62,6 +64,10 @@ export interface ServerOptions {
   hosts?: Omit<HostFilterOptions, "initialized">;
   /** 控制台的“证书”页;不传时没有(本机开发没有正式地址) */
   certificates?: CertificateManager;
+  /** 控制台的“系统更新”检查器;不传时不注册更新检查路由 */
+  updates?: UpdateChecker;
+  /** 当前 Ferry 版本(注入给 MCP Server 上报) */
+  version?: string;
 }
 
 export function buildServer(
@@ -251,6 +257,7 @@ export function buildServer(
   // ---- 管理员接口:查看全部应用,随时停用或恢复任意应用 ----
 
   if (options.certificates) registerCertificateRoutes(app, options.certificates, identity);
+  if (options.updates) registerUpdateRoutes(app, options.updates, identity);
 
   app.get("/api/admin/apps", async (req) => service.listAllApps(await identity(req, "api")));
 
@@ -289,7 +296,7 @@ export function buildServer(
   // ---- 给 agent 用的 MCP 入口(无状态:每个请求一个实例) ----
   app.post("/mcp", async (req, reply) => {
     const user = await identity(req, "mcp");
-    const server = createMcpServer(service, user);
+    const server = createMcpServer(service, user, options.version);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
     reply.hijack();
     reply.raw.on("close", () => {

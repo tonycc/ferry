@@ -94,6 +94,21 @@ check_compose() {
     fail "缺少 docker compose 插件:Debian/Ubuntu 运行 apt-get install docker-compose-plugin,其他系统见 Docker 官方文档"
 }
 
+build_local_image() {
+  local tag="$1"
+  local ctx="$2"
+  local version="" commit=""
+  if command -v git >/dev/null 2>&1 && git -c safe.directory="$ctx" -C "$ctx" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    version="$(git -c safe.directory="$ctx" -C "$ctx" describe --tags --exact-match --match 'v*' 2>/dev/null || true)"
+    commit="$(git -c safe.directory="$ctx" -C "$ctx" rev-parse --short=12 HEAD 2>/dev/null || true)"
+  fi
+  if [ -z "$version" ]; then
+    version="${tag##*:}"
+    [ -n "$version" ] || version="local"
+  fi
+  docker build --build-arg "FERRY_VERSION=$version" --build-arg "FERRY_COMMIT=$commit" -t "$tag" "$ctx"
+}
+
 # 准备 Ferry 镜像:默认先查本地再拉取;拉取失败且开启 FERRY_FALLBACK_BUILD=1 时回退为本地 docker build;
 # 设置 FERRY_BUILD_LOCAL=1 时跳过拉取直接本地构建。在 write_env 之前执行,确保写入 .env 的是最终可用镜像。
 prepare_ferry_image() {
@@ -106,7 +121,7 @@ prepare_ferry_image() {
       fail "FERRY_BUILD_LOCAL=1 需要设置包含 Dockerfile 的 FERRY_BUILD_CONTEXT"
     local_tag="${FERRY_IMAGE:-$local_tag}"
     echo "本地构建镜像 ${local_tag}……"
-    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    build_local_image "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
     FERRY_IMAGE="$local_tag"
     return
   fi
@@ -125,7 +140,7 @@ prepare_ferry_image() {
   # 不含仓库前缀的纯本地标签(如 ferry:local)在允许回退时直接本地构建,避免无意义的 docker pull 报错
   if [[ "$target_image" != */* ]] && [ "${FERRY_FALLBACK_BUILD:-0}" = 1 ] && [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ]; then
     echo "本地缺少镜像 ${target_image},使用当前源码重新构建 ${local_tag}……"
-    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    build_local_image "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
     FERRY_IMAGE="$local_tag"
     return
   fi
@@ -137,7 +152,7 @@ prepare_ferry_image() {
 
   if [ "${FERRY_FALLBACK_BUILD:-0}" = 1 ] && [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ]; then
     echo "拉取 ${target_image} 失败,自动回退为本地构建 ${local_tag}……"
-    docker build -t "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
+    build_local_image "$local_tag" "$FERRY_BUILD_CONTEXT" || fail "本地构建镜像 $local_tag 失败"
     FERRY_IMAGE="$local_tag"
     return
   fi
