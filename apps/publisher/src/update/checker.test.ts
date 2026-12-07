@@ -5,7 +5,13 @@ import { UserError } from "../errors";
 import { PublisherService } from "../service";
 import { Engine } from "../workflow/engine";
 import { MemoryStore } from "../workflow/store";
-import { compareReleaseVersions, parseReleaseVersion, UpdateChecker } from "./checker";
+import {
+  compareReleaseVersions,
+  parseReleaseVersion,
+  resolveRuntimeVersion,
+  simplifyReleaseNotes,
+  UpdateChecker,
+} from "./checker";
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -32,6 +38,54 @@ describe("版本号解析与比较", () => {
     expect(compareReleaseVersions("v2026.12.02", "v2026.12.02.0")).toBe(0);
     expect(compareReleaseVersions("v2026.11.26", "v2026.12.02")).toBe(-1);
     expect(compareReleaseVersions("v2026.12.02", "dev")).toBeUndefined();
+  });
+
+  it("自动推导运行版本:FERRY_VERSION 优先,其次 FERRY_IMAGE 标签,再其次本地 git", () => {
+    const noGit = () => undefined;
+    expect(resolveRuntimeVersion({ version: "v2026.12.07.1", commit: "abcdef1234567890", git: noGit })).toEqual({
+      version: "v2026.12.07.1",
+      commit: "abcdef123456",
+    });
+    expect(
+      resolveRuntimeVersion({ version: "dev", image: "ghcr.io/tonycc/ferry:v2026.12.02.2", git: noGit }),
+    ).toEqual({ version: "v2026.12.02.2" });
+    expect(
+      resolveRuntimeVersion({ version: "dev", image: "ghcr.io/tonycc/ferry:v2026.12.02.2@sha256:abc", git: noGit }),
+    ).toEqual({ version: "v2026.12.02.2" });
+    // 忽略 latest / local 等非正式标签,回退到本地 git
+    expect(
+      resolveRuntimeVersion({
+        version: "dev",
+        image: "ferry:local",
+        git: (args) => (args[0] === "rev-parse" ? "6429daad9603" : undefined),
+      }),
+    ).toEqual({ version: "dev", commit: "6429daad9603" });
+    expect(
+      resolveRuntimeVersion({
+        version: "dev",
+        git: (args) => (args[0] === "describe" ? "v2026.12.02.2" : "6429daad9603"),
+      }),
+    ).toEqual({ version: "v2026.12.02.2", commit: "6429daad9603" });
+  });
+
+  it("精简 GitHub 自动生成的 Release Notes,保留手写说明", () => {
+    const ghAuto = [
+      "## What's Changed",
+      "* Update README and deployment docs by @tonycc in https://github.com/tonycc/ferry/pull/67",
+      "* 修复统一初始密码问题 by @tonycc in https://github.com/tonycc/ferry/pull/71",
+      "",
+      "## New Contributors",
+      "* @someone made their first contribution in https://github.com/tonycc/ferry/pull/1",
+      "",
+      "**Full Changelog**: https://github.com/tonycc/ferry/compare/v2026.12.02.1...v2026.12.02.2",
+    ].join("\n");
+    expect(simplifyReleaseNotes(ghAuto)).toBe(
+      "- Update README and deployment docs\n- 修复统一初始密码问题",
+    );
+
+    expect(simplifyReleaseNotes("## 更新内容\n- 支持系统更新检查\n\n- 新增升级脚本")).toBe(
+      "## 更新内容\n- 支持系统更新检查\n\n- 新增升级脚本",
+    );
   });
 });
 
