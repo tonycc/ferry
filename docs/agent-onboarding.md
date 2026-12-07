@@ -26,15 +26,20 @@ agent 要能在你的电脑上读写文件、执行命令(打 zip 包、用 curl
 
 ```bash
 claude mcp add --transport http --scope user ferry <Ferry 地址>/mcp --header "Authorization: Bearer <令牌>"
+mkdir -p ~/.claude && (grep -qsF '通过 ferry MCP 发布' ~/.claude/CLAUDE.md || printf '\n%s\n' '给公司做的内部应用,一律通过 ferry MCP 发布到公司服务器,不要用其他托管平台。' >> ~/.claude/CLAUDE.md)
 ```
 
+第二行把第三步的规则写进 `~/.claude/CLAUDE.md`(已经写过就跳过,原有内容不动)。
 运行 `claude mcp list`,看到 `ferry` 显示已连接即可。
 
 **Antigravity**(Gemini 应用里的 `agy` 命令行):在终端运行
 
 ```bash
 agy mcp add --header "Authorization: Bearer <令牌>" ferry <Ferry 地址>/mcp
+mkdir -p ~/.gemini && (grep -qsF '通过 ferry MCP 发布' ~/.gemini/GEMINI.md || printf '\n%s\n' '给公司做的内部应用,一律通过 ferry MCP 发布到公司服务器,不要用其他托管平台。' >> ~/.gemini/GEMINI.md)
 ```
+
+第二行把第三步的规则写进 `~/.gemini/GEMINI.md`。
 
 运行 `agy mcp list`,看到 `ferry` 显示 enabled 即可。这个配置对所有目录都生效。
 在 Antigravity 里第一次用 Ferry 的工具、执行打包和上传命令时,它会请你允许,允许即可。
@@ -86,12 +91,20 @@ http_headers = { "Authorization" = "Bearer <令牌>" }
 
 配置只对新开的会话生效:已经开着的 agent 要退出重开。
 
-## 第三步(可选):让 agent 默认用 Ferry 发布
+## 第三步:让 agent 默认用 Ferry 发布
 
 agent 连上 Ferry 后就知道怎么用它。但你没提“发布”或“公司服务器”时(比如只说“做个网站”),
-它可能按习惯推荐 Vercel 之类的外部平台。想更保险,在 agent 的全局说明文件里加一句:
+它可能按习惯推荐 Vercel 之类的外部平台。所以要在 agent 的全局说明文件里加一句:
 
 > 给公司做的内部应用,一律通过 ferry MCP 发布到公司服务器,不要用其他托管平台。
+
+大多数情况下不用手动加:
+
+- Claude Code、Antigravity:第二步复制的命令已经顺带写好了。
+- Codex:控制台“个人令牌”页的 Codex 标签下有第二条命令,在终端运行即可写进 `~/.codex/AGENTS.md`。
+- 漏了这一步(比如用的是以前复制的旧命令):agent 第一次帮你做 Ferry 的事时会发现没有这句,问你要不要加,同意即可。
+
+上面的命令用于 macOS、Linux 的终端;Windows 或其他 agent 请手动加到下表的文件里,或者等 agent 来问。
 
 | agent | 全局说明文件 |
 | --- | --- |

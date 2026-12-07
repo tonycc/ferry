@@ -2,6 +2,7 @@
 import { Check, CopyDocument, Key, Plus } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, ref } from "vue";
+import { AGENT_RULE, AGENT_RULE_FILES, ruleCommand } from "../agentRule";
 import { api, type TokenView } from "../api";
 import { copyText } from "../clipboard";
 import StatusTag from "../components/StatusTag.vue";
@@ -25,9 +26,14 @@ const recentlySwitched = computed(() => !!httpsSince.value && Date.now() - Date.
 
 const tokenPreview = computed(() => created.value ?? "<你的个人令牌>");
 const cli = computed(
-  () => `claude mcp add --transport http --scope user ferry ${mcpUrl} --header "Authorization: Bearer ${tokenPreview.value}"`,
+  () =>
+    `claude mcp add --transport http --scope user ferry ${mcpUrl} --header "Authorization: Bearer ${tokenPreview.value}"\n` +
+    ruleCommand(AGENT_RULE_FILES.claude),
 );
-const agy = computed(() => `agy mcp add --header "Authorization: Bearer ${tokenPreview.value}" ferry ${mcpUrl}`);
+const agy = computed(
+  () => `agy mcp add --header "Authorization: Bearer ${tokenPreview.value}" ferry ${mcpUrl}\n` + ruleCommand(AGENT_RULE_FILES.agy),
+);
+const codexRule = ruleCommand(AGENT_RULE_FILES.codex);
 const codex = computed(
   () => `[mcp_servers.ferry]\nurl = "${mcpUrl}"\nhttp_headers = { "Authorization" = "Bearer ${tokenPreview.value}" }`,
 );
@@ -171,7 +177,10 @@ onMounted(() => {
 
       <el-tabs v-model="clientTab" class="client-tabs">
         <el-tab-pane label="Claude Code" name="claude">
-          <p class="tab-desc">在终端运行下方命令（<code>--scope user</code> 表示在你电脑的所有项目目录里都生效）：</p>
+          <p class="tab-desc">
+            在终端运行下方命令（<code>--scope user</code> 表示在你电脑的所有项目目录里都生效）。第二行把默认用 Ferry 发布的规则写入
+            <code>~/.claude/CLAUDE.md</code>，已有内容不受影响：
+          </p>
           <div class="terminal-box">
             <div class="terminal-header">
               <span class="terminal-dots"><i /><i /><i /></span>
@@ -186,7 +195,7 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane label="Antigravity (agy)" name="agy">
-          <p class="tab-desc">在终端运行下方命令，对所有工作目录生效：</p>
+          <p class="tab-desc">在终端运行下方命令，对所有工作目录生效。第二行把默认用 Ferry 发布的规则写入 <code>~/.gemini/GEMINI.md</code>：</p>
           <div class="terminal-box">
             <div class="terminal-header">
               <span class="terminal-dots"><i /><i /><i /></span>
@@ -215,6 +224,18 @@ onMounted(() => {
             </div>
             <pre class="terminal-body">{{ codex }}</pre>
           </div>
+          <p class="tab-desc">再在终端运行下方命令，把默认用 Ferry 发布的规则写入 <code>~/.codex/AGENTS.md</code>：</p>
+          <div class="terminal-box">
+            <div class="terminal-header">
+              <span class="terminal-dots"><i /><i /><i /></span>
+              <span>Terminal</span>
+              <el-button size="small" text class="term-copy" @click="copyWithState('codexRule', codexRule)">
+                <el-icon><Check v-if="copiedKey === 'codexRule'" /><CopyDocument v-else /></el-icon>
+                {{ copiedKey === "codexRule" ? "已复制" : "复制命令" }}
+              </el-button>
+            </div>
+            <pre class="terminal-body">{{ codexRule }}</pre>
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="WorkBuddy" name="workbuddy">
@@ -232,6 +253,18 @@ onMounted(() => {
             </div>
             <pre class="terminal-body">{{ workbuddy }}</pre>
           </div>
+          <p class="tab-desc">再把下面这句加进 WorkBuddy 的记忆或规则设置，没提发布时它也会默认用 Ferry：</p>
+          <div class="terminal-box">
+            <div class="terminal-header">
+              <span class="terminal-dots"><i /><i /><i /></span>
+              <span>规则</span>
+              <el-button size="small" text class="term-copy" @click="copyWithState('wbRule', AGENT_RULE)">
+                <el-icon><Check v-if="copiedKey === 'wbRule'" /><CopyDocument v-else /></el-icon>
+                {{ copiedKey === "wbRule" ? "已复制" : "复制规则" }}
+              </el-button>
+            </div>
+            <pre class="terminal-body">{{ AGENT_RULE }}</pre>
+          </div>
         </el-tab-pane>
 
         <el-tab-pane label="通用 MCP (JSON)" name="json">
@@ -246,6 +279,18 @@ onMounted(() => {
               </el-button>
             </div>
             <pre class="terminal-body">{{ json }}</pre>
+          </div>
+          <p class="tab-desc">再把下面这句加进该客户端的全局规则或说明文件，没提发布时它也会默认用 Ferry：</p>
+          <div class="terminal-box">
+            <div class="terminal-header">
+              <span class="terminal-dots"><i /><i /><i /></span>
+              <span>规则</span>
+              <el-button size="small" text class="term-copy" @click="copyWithState('jsonRule', AGENT_RULE)">
+                <el-icon><Check v-if="copiedKey === 'jsonRule'" /><CopyDocument v-else /></el-icon>
+                {{ copiedKey === "jsonRule" ? "已复制" : "复制规则" }}
+              </el-button>
+            </div>
+            <pre class="terminal-body">{{ AGENT_RULE }}</pre>
           </div>
         </el-tab-pane>
       </el-tabs>
