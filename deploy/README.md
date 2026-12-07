@@ -85,6 +85,55 @@ bash scripts/install.sh
 之后的日常运维(升级、备份、证书到期)和手动部署一样,见“日常运维”;证书在控制台“证书”页换。
 防火墙规则重启后不保留,要长期生效用 `iptables-persistent` 之类保存。
 
+### 宿主机已有 Nginx 占用 80/443(前置反代共存)
+
+如果服务器已经跑着其他业务、宿主机 Nginx 占用了 `80`/`443`(且 `3000` 端口空闲),可以把 Dokploy 的 Traefik 绑定到本机高端口,由现有 Nginx 按域名分流,不影响原有站点:
+
+1. **安装 Ferry(Traefik 退到本机高端口)**:
+
+   ```bash
+   TRAEFIK_BIND_ADDR=127.0.0.1 TRAEFIK_HTTP_PORT=18080 TRAEFIK_HTTPS_PORT=18443 bash scripts/install.sh
+   ```
+
+   *(如果同机上的其他 Docker 容器需要访问云内网数据库/服务,按需加上 `ALLOW_EGRESS_V4_CIDRS="..."` 或 `BLOCK_PRIVATE_EGRESS=0`;公网服务器务必在云安全组禁止公网访问 `3000` 端口。)*
+
+2. **在宿主机 Nginx 新增一个独立站点配置**(不动原有站点;注意 `443` 须反代到 `https://127.0.0.1:18443` 避免跳 HTTPS 死循环,且设置 `client_max_body_size` 以允许上传代码包):
+
+   ```nginx
+   server {
+       listen 80;
+       server_name ferry.example.com *.apps.example.com;
+       return 301 https://$host$request_uri;
+   }
+
+   server {
+       listen 443 ssl http2;
+       server_name ferry.example.com *.apps.example.com;
+
+       ssl_certificate     /path/to/fullchain.pem;
+       ssl_certificate_key /path/to/privkey.key;
+
+       client_max_body_size 30m;
+
+       location / {
+           proxy_pass https://127.0.0.1:18443;
+           proxy_ssl_server_name on;
+           proxy_ssl_name $host;
+           proxy_ssl_verify off;
+           proxy_http_version 1.1;
+           proxy_set_header Host $host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+           proxy_set_header X-Forwarded-Proto https;
+           proxy_set_header Upgrade $http_upgrade;
+           proxy_set_header Connection "upgrade";
+           proxy_read_timeout 300s;
+       }
+   }
+   ```
+
+   重载 Nginx(`sudo nginx -t && sudo systemctl reload nginx`)后,访问 `https://ferry.example.com/setup` 完成初始化即可。
+
 ## 第一次部署
 
 ### 1. 准备
