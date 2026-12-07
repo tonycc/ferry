@@ -1,3 +1,5 @@
+import { execFileSync } from "node:child_process";
+
 /**
  * Ferry 自身版本检查:查询远端 GitHub Releases 与 Tags,与当前运行版本比较。
  * 设计约束:
@@ -56,7 +58,73 @@ interface GitHubTag {
 }
 
 const RELEASE_VERSION_RE = /^v?(\d+(?:\.\d+){1,3})$/;
-const MAX_RELEASE_NOTES_LEN = 16 * 1024;
+const MAX_RELEASE_NOTES_LEN = 8 * 1024;
+
+export interface RuntimeVersionOptions {
+  version?: string;
+  commit?: string;
+  image?: string;
+  git?: (args: string[]) => string | undefined;
+}
+
+function defaultGit(args: string[]): string | undefined {
+  try {
+    const out = execFileSync("git", args, {
+      encoding: "utf8",
+      timeout: 1000,
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
+    return out || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function extractImageTag(image?: string): string | undefined {
+  const raw = image?.trim();
+  if (!raw) return undefined;
+  // 去掉可选的 @sha256:... 摘要部分
+  const withoutDigest = raw.split("@")[0] ?? "";
+  const lastSlash = withoutDigest.lastIndexOf("/");
+  const lastColon = withoutDigest.lastIndexOf(":");
+  if (lastColon <= lastSlash) return undefined;
+  const tag = withoutDigest.slice(lastColon + 1).trim();
+  return tag || undefined;
+}
+
+/**
+ * 推导当前运行版本与提交哈希:
+ * 1. 显式非 "dev" 的 FERRY_VERSION(CI / install.sh 构建注入);
+ * 2. FERRY_IMAGE 中的正式版本标签(如 ghcr.io/tonycc/ferry:v2026.12.02.2);
+ * 3. 本地源码运行时若当前提交恰好在正式 v* 标签上则取该标签,并补齐短 commit;
+ * 4. 以上均不可得时回退为 "dev"。
+ */
+export function resolveRuntimeVersion(options: RuntimeVersionOptions): { version: string; commit?: string } {
+  const git = options.git ?? defaultGit;
+  const rawCommit = options.commit?.trim();
+  let commit = rawCommit ? rawCommit.slice(0, 12) : undefined;
+
+  const rawVersion = options.version?.trim();
+  if (rawVersion && rawVersion !== "dev") {
+    return { version: rawVersion, ...(commit ? { commit } : {}) };
+  }
+
+  const imageTag = extractImageTag(options.image);
+  if (imageTag && parseReleaseVersion(imageTag)) {
+    return { version: imageTag, ...(commit ? { commit } : {}) };
+  }
+
+  const gitTag = git(["describe", "--tags", "--exact-match", "--match", "v*"]);
+  if (!commit) {
+    const gitSha = git(["rev-parse", "--short=12", "HEAD"]);
+    if (gitSha) commit = gitSha.slice(0, 12);
+  }
+  if (gitTag && parseReleaseVersion(gitTag)) {
+    return { version: gitTag, ...(commit ? { commit } : {}) };
+  }
+
+  return { version: "dev", ...(commit ? { commit } : {}) };
+}
 
 export function normalizeTag(tag: string): string {
   return tag.trim();
@@ -102,11 +170,37 @@ function safeHttpUrl(raw: unknown): string | undefined {
   return undefined;
 }
 
-function sanitizeNotes(raw: unknown): string | undefined {
+/**
+ * 精简 GitHub Release Notes:去掉自动生成的样板标题、作者与 PR 长链接及 Full Changelog,
+ * 仅保留干净的变更要点;手写中文说明尽量原样保留。
+ */
+export function simplifyReleaseNotes(raw: unknown): string | undefined {
   if (typeof raw !== "string") return undefined;
-  const trimmed = raw.trim();
-  if (!trimmed) return undefined;
-  return trimmed.length > MAX_RELEASE_NOTES_LEN ? `${trimmed.slice(0, MAX_RELEASE_NOTES_LEN)}\n…(已截断)` : trimmed;
+  const lines = raw.replace(/\r\n/g, "\n").split("\n");
+  const out: string[] = [];
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (/^##\s+new contributors\s*$/i.test(trimmed)) break;
+    if (/^##\s+what's changed\s*$/i.test(trimmed)) continue;
+    if (/^\*\*full changelog\*\*\s*:/i.test(trimmed)) continue;
+    if (/^\s*[-*]\s+/.test(line)) {
+      const cleaned = line
+        .replace(/^\s*[-*]\s+/, "- ")
+        .replace(/\s+by\s+@[\w-]+\s+in\s+https?:\/\/\S+\s*$/i, "")
+        .trimEnd();
+      if (cleaned !== "-") out.push(cleaned);
+      continue;
+    }
+    if (trimmed === "") {
+      if (out.length > 0 && out[out.length - 1] !== "") out.push("");
+      continue;
+    }
+    out.push(trimmed);
+  }
+  while (out.length > 0 && out[out.length - 1] === "") out.pop();
+  const joined = out.join("\n").trim();
+  if (!joined) return undefined;
+  return joined.length > MAX_RELEASE_NOTES_LEN ? `${joined.slice(0, MAX_RELEASE_NOTES_LEN)}\n…(已截断)` : joined;
 }
 
 function describeHttpFailure(status: number): string {
@@ -239,7 +333,7 @@ export class UpdateChecker {
             tag,
             publishedAt: typeof item.published_at === "string" ? item.published_at : undefined,
             url: safeHttpUrl(item.html_url),
-            notes: sanitizeNotes(item.body),
+            notes: simplifyReleaseNotes(item.body),
           };
         }
       }
