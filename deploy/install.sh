@@ -13,6 +13,9 @@
 #   FERRY_FALLBACK_BUILD 设为 1 时,拉取 FERRY_IMAGE 失败自动回退为本地 docker build
 #   FERRY_BUILD_LOCAL  设为 1 时,跳过拉取,直接本地 docker build
 #   DOKPLOY_VERSION    Dokploy 版本,默认 v0.31.3(Ferry 是按这个版本验证的)
+#   TRAEFIK_BIND_ADDR  Traefik 宿主机监听地址(默认空,绑定全部网卡;前置 Nginx 共存时可设 127.0.0.1)
+#   TRAEFIK_HTTP_PORT  Traefik 宿主机 HTTP 映射端口(默认 80;前置 Nginx 共存时可设 18080)
+#   TRAEFIK_HTTPS_PORT Traefik 宿主机 HTTPS 映射端口(默认 443;前置 Nginx 共存时可设 18443)
 #   ADVERTISE_ADDR     Docker Swarm 用的本机地址,默认取默认路由的出口地址
 #   SKIP_FIREWALL=1    不加防火墙规则(见下面 configure_firewall)
 #   BLOCK_PRIVATE_EGRESS 设为 0 关闭对企业私网网段的容器出站拦截(默认 1 开启)
@@ -25,6 +28,9 @@
 set -euo pipefail
 
 DOKPLOY_VERSION="${DOKPLOY_VERSION:-v0.31.3}"
+TRAEFIK_BIND_ADDR="${TRAEFIK_BIND_ADDR:-}"
+TRAEFIK_HTTP_PORT="${TRAEFIK_HTTP_PORT:-80}"
+TRAEFIK_HTTPS_PORT="${TRAEFIK_HTTPS_PORT:-443}"
 POSTGRES_IMAGE="postgres:16"
 TRAEFIK_IMAGE="traefik:v3.7.16"
 DOKPLOY_URL="http://127.0.0.1:3000"
@@ -40,11 +46,36 @@ fail() {
   exit 1
 }
 
+valid_port() {
+  [[ "$1" =~ ^[0-9]+$ ]] && [ "$1" -ge 1 ] && [ "$1" -le 65535 ]
+}
+
+validate_traefik_ports() {
+  valid_port "$TRAEFIK_HTTP_PORT" || fail "TRAEFIK_HTTP_PORT 必须是 1~65535 的端口号:$TRAEFIK_HTTP_PORT"
+  valid_port "$TRAEFIK_HTTPS_PORT" || fail "TRAEFIK_HTTPS_PORT 必须是 1~65535 的端口号:$TRAEFIK_HTTPS_PORT"
+  [ "$TRAEFIK_HTTP_PORT" != "$TRAEFIK_HTTPS_PORT" ] || fail "TRAEFIK_HTTP_PORT 和 TRAEFIK_HTTPS_PORT 不能相同($TRAEFIK_HTTP_PORT)"
+  if [ -n "$TRAEFIK_BIND_ADDR" ]; then
+    [[ "$TRAEFIK_BIND_ADDR" =~ ^[0-9A-Fa-f.:]+$ ]] || fail "TRAEFIK_BIND_ADDR 必须是合法的 IP 地址:$TRAEFIK_BIND_ADDR"
+  fi
+}
+
+traefik_bind_prefix() {
+  if [ -z "$TRAEFIK_BIND_ADDR" ]; then
+    return 0
+  fi
+  if [[ "$TRAEFIK_BIND_ADDR" == *:* ]]; then
+    printf '[%s]:' "$TRAEFIK_BIND_ADDR"
+  else
+    printf '%s:' "$TRAEFIK_BIND_ADDR"
+  fi
+}
+
 check_system() {
   step "检查系统"
   [ "$(id -u)" = 0 ] || fail "请用 root 运行(sudo)"
   [ "$(uname -s)" = Linux ] || fail "只支持 Linux 服务器"
   [ -f "$DEPLOY_DIR/docker-compose.yml" ] || fail "找不到 $DEPLOY_DIR/docker-compose.yml:请在 deploy 目录里运行"
+  validate_traefik_ports
   # 第一次运行要给镜像(或指定本地构建);重复运行时 .env 里已有,给了新的就换成新的(升级)
   if [ "${FERRY_BUILD_LOCAL:-0}" = 1 ]; then
     [ -n "${FERRY_BUILD_CONTEXT:-}" ] && [ -f "$FERRY_BUILD_CONTEXT/Dockerfile" ] ||
@@ -66,7 +97,9 @@ check_system() {
   fi
   # 端口:已经由 Dokploy、Traefik 占着的(重复运行时)不算
   if ! docker_ready || ! docker ps -a --format '{{.Names}}' | grep -qx dokploy-traefik; then
-    for port in 80 443; do port_free "$port" || fail "端口 $port 已被占用,请先停掉占用它的程序"; done
+    for port in "$TRAEFIK_HTTP_PORT" "$TRAEFIK_HTTPS_PORT"; do
+      port_free "$port" || fail "端口 $port 已被占用,请先停掉占用它的程序"
+    done
   fi
   if ! docker_ready || ! docker service inspect dokploy >/dev/null 2>&1; then
     port_free 3000 || fail "端口 3000 已被占用,请先停掉占用它的程序"
@@ -291,6 +324,8 @@ start_traefik() {
       echo "配置没变,不重启"
     fi
   else
+    local bind_prefix
+    bind_prefix="$(traefik_bind_prefix)"
     docker run -d \
       --name dokploy-traefik \
       --restart always \
@@ -298,9 +333,9 @@ start_traefik() {
       -v "$TRAEFIK_YML":/etc/traefik/traefik.yml \
       -v /etc/dokploy/traefik/dynamic:/etc/dokploy/traefik/dynamic \
       -v /var/run/docker.sock:/var/run/docker.sock:ro \
-      -p 80:80/tcp \
-      -p 443:443/tcp \
-      -p 443:443/udp \
+      -p "${bind_prefix}${TRAEFIK_HTTP_PORT}:80/tcp" \
+      -p "${bind_prefix}${TRAEFIK_HTTPS_PORT}:443/tcp" \
+      -p "${bind_prefix}${TRAEFIK_HTTPS_PORT}:443/udp" \
       "$TRAEFIK_IMAGE" >/dev/null
   fi
 }
@@ -382,6 +417,21 @@ finish() {
   echo
   if [ -z "$code" ]; then
     echo "Ferry 已经启动,并且已经完成过初始化(.env 里写了地址,或者向导已经做完),不需要设置向导。"
+    return
+  fi
+  if [ "$TRAEFIK_HTTPS_PORT" != 443 ] || [ "$TRAEFIK_BIND_ADDR" = "127.0.0.1" ] || [ "$TRAEFIK_BIND_ADDR" = "::1" ]; then
+    local upstream_host="${TRAEFIK_BIND_ADDR:-127.0.0.1}"
+    cat <<EOF
+装好了(Traefik 监听在 ${upstream_host}:${TRAEFIK_HTTP_PORT}/${TRAEFIK_HTTPS_PORT})。接下来完成前置反代和初始化:
+
+  1. 在宿主机前置 Nginx 中将 ferry.<域名> 和 *.apps.<域名> 反代到 https://${upstream_host}:${TRAEFIK_HTTPS_PORT}(示例见 deploy/README.md)
+  2. 打开 https://<你的Ferry域名>/setup
+  3. 输入设置码:$code
+
+忘了设置码时:cd $DEPLOY_DIR && docker compose exec ferry cat /data/state/setup-code
+Dokploy 管理页面的登录信息在 $DOKPLOY_LOGIN_FILE(只有 root 能读)。
+请把 $ENV_FILE 另外备份到安全的地方:里面的 SECRETS_KEY 丢了,所有应用的密钥都无法解密。
+EOF
     return
   fi
   cat <<EOF
