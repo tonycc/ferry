@@ -19,7 +19,7 @@ const hideRevoked = ref(false);
 const created = ref<string>();
 const clientTab = ref<"claude" | "agy" | "codex" | "workbuddy" | "json">("claude");
 const copiedKey = ref<string>();
-/** 支持浏览器授权的 agent(Claude Code、通用 JSON)用哪种方式接入;刚生成令牌时切到令牌 */
+/** 支持浏览器授权的 agent(Claude Code、WorkBuddy、通用 JSON)用哪种方式接入;刚生成令牌时切到令牌 */
 const authMode = ref<"browser" | "token">("browser");
 
 const mcpUrl = `${location.origin}/mcp`;
@@ -42,7 +42,13 @@ const codex = computed(
   () => `[mcp_servers.ferry]\nurl = "${mcpUrl}"\nhttp_headers = { "Authorization" = "Bearer ${tokenPreview.value}" }`,
 );
 const workbuddy = computed(() =>
-  `"ferry": ${JSON.stringify({ type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${tokenPreview.value}` } }, null, 2)}`,
+  `"ferry": ${JSON.stringify(
+    authMode.value === "browser"
+      ? { type: "http", url: mcpUrl }
+      : { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${tokenPreview.value}` } },
+    null,
+    2,
+  )}`,
 );
 const json = computed(() =>
   JSON.stringify(
@@ -263,7 +269,15 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane label="WorkBuddy" name="workbuddy">
-          <p class="tab-desc">
+          <el-radio-group v-model="authMode" size="small" class="auth-mode">
+            <el-radio-button value="browser">浏览器授权</el-radio-button>
+            <el-radio-button value="token">个人令牌</el-radio-button>
+          </el-radio-group>
+          <p v-if="authMode === 'browser'" class="tab-desc">
+            打开 <code>~/.workbuddy/mcp.json</code>，将下方条目并列添加到 <code>mcpServers</code> 中（注意逗号分隔），保存后重启。
+            再到 WorkBuddy 的 MCP 设置里找到 <code>ferry</code>，点授权按钮，在打开的网页上登录并点“允许”：
+          </p>
+          <p v-else class="tab-desc">
             打开 <code>~/.workbuddy/mcp.json</code>，将下方条目并列添加到 <code>mcpServers</code> 中（注意逗号分隔），保存后重启。文件不存在时可直接切换到“通用 JSON”新建：
           </p>
           <div class="terminal-box">

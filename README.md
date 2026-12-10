@@ -80,7 +80,7 @@ bash scripts/install.sh
    ```
 
 2. **浏览器授权**：在 Claude Code 里输入 `/mcp`，选 `ferry`，在打开的 Ferry 页面上用手机号和密码登录（首次登录须修改密码），点“允许”。
-   不支持浏览器授权的 Agent（如 Antigravity）改为在 `<Ferry 地址>/console/tokens` 生成个人令牌，填进 MCP 配置的 `Authorization` 请求头。
+   WorkBuddy 在 MCP 设置里点授权按钮，同样在网页上登录授权。不支持浏览器授权的 Agent（如 Antigravity）改为在 `<Ferry 地址>/console/tokens` 生成个人令牌，填进 MCP 配置的 `Authorization` 请求头。
 3. **对话发布应用**：直接告诉 Agent 你想做的工具，例如：
 
    > 帮我做一个报销登记的小应用，能填报销人、金额、事由，本部门的同事可以看到。做好后发布。
