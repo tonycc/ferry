@@ -57,6 +57,19 @@ export interface DeployPlatform {
   /** 在应用容器里执行一条命令(用于数据库迁移) */
   runCommand(appId: string, command: string): Promise<CommandResult>;
   backupDatabase(databaseId: string): Promise<string>;
+  /**
+   * 每天定时备份(任务 2.16)的一轮开始前调用:清掉 beforeDay(YYYY-MM-DD)之前的定时备份,
+   * 每个目录至少留最新一份,迁移前备份不动;返回删掉的文件数和备份目录所在磁盘的剩余空间(字节)
+   */
+  prepareDailyBackup(input: { day: string; beforeDay: string }): Promise<{ removed: number; freeBytes: number }>;
+  /** 把数据库备份成 day 这天的定时备份(和迁移前备份分开放);这天已经有了就不再备份。失败时抛错 */
+  dailyBackupDatabase(databaseId: string, day: string): Promise<void>;
+  /**
+   * 把 Ferry 自己的数据库和代码包备份成 day 这天的定时备份;这天已经有了就不再备份。
+   * container 是 Ferry 自己的容器(按它的 docker compose 项目找数据库容器),archiveDir 是代码包在容器里的目录。
+   * 找不到容器或备份失败时抛错
+   */
+  dailyBackupSelf(input: { day: string; container: string; archiveDir: string }): Promise<void>;
   getLogs(appId: string, lines: number): Promise<string>;
   /** 停止应用的服务(管理员停用时用),数据和配置保留 */
   stopApp(appId: string): Promise<void>;

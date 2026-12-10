@@ -131,6 +131,39 @@ export class FakePlatform implements DeployPlatform {
     return this.id("backup");
   }
 
+  /** 定时备份:已有的备份(数据库 ID 或 "ferry" → 日期)、备份目录的剩余空间、要失败的数据库 ID */
+  dailyBackups = new Map<string, string[]>();
+  freeBytes = 100 * 1024 ** 3;
+  failDailyBackup = new Set<string>();
+
+  async prepareDailyBackup(input: { day: string; beforeDay: string }): Promise<{ removed: number; freeBytes: number }> {
+    this.calls.push(`prepareDailyBackup:${input.beforeDay}`);
+    let removed = 0;
+    for (const [key, days] of this.dailyBackups) {
+      const newest = [...days].sort().at(-1);
+      const kept = days.filter((day) => day === newest || day >= input.beforeDay);
+      removed += days.length - kept.length;
+      this.dailyBackups.set(key, kept);
+    }
+    return { removed, freeBytes: this.freeBytes };
+  }
+
+  async dailyBackupDatabase(databaseId: string, day: string): Promise<void> {
+    await this.recordDaily(databaseId, day);
+  }
+
+  async dailyBackupSelf(input: { day: string }): Promise<void> {
+    await this.recordDaily("ferry", input.day);
+  }
+
+  private async recordDaily(key: string, day: string): Promise<void> {
+    const days = this.dailyBackups.get(key) ?? [];
+    if (days.includes(day)) return;
+    this.calls.push(`dailyBackup:${key}`);
+    if (this.failDailyBackup.has(key)) throw new Error(`${key} 定时备份失败`);
+    this.dailyBackups.set(key, [...days, day]);
+  }
+
   async getLogs(): Promise<string> {
     return "(fake) 应用日志";
   }
@@ -159,6 +192,7 @@ export class FakePlatform implements DeployPlatform {
 
   async deleteDatabase(databaseId: string): Promise<void> {
     this.calls.push(`deleteDatabase:${databaseId}`);
+    this.dailyBackups.delete(databaseId);
     for (const [name, db] of this.databases) if (db.id === databaseId) this.databases.delete(name);
   }
 

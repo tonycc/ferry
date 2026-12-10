@@ -94,7 +94,7 @@ Dokploy 的备份只能存到 S3 兼容存储(AWS S3、MinIO、SeaweedFS 等),�
 ```bash
 set -euo pipefail
 mkdir -p /etc/dokploy/ferry-backups/<数据库 appName>
-cid=$(docker ps -q -f name=^<数据库 appName>\. | head -n1)
+cid=$(docker ps -q -f 'name=^<数据库 appName>\.' | head -n1)   # 要加引号,不然 bash 去掉反斜杠,点匹配任意字符
 docker exec "$cid" pg_dump -U <用户> -d <库名> | gzip > <文件>.tmp
 mv <文件>.tmp <文件>
 ```

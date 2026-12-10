@@ -357,27 +357,74 @@ docker compose up -d ferry
 回退到 2026-11 下旬之前的版本时,`docker-compose.yml` 也要换回那个版本的(`deploy/` 目录和镜像标签一起取),
 `.env` 里补回 `FERRY_HOST` 等变量:旧镜像不会按域名分流,配上新的兜底路由,服务器 IP 和任何没配置的域名都能打开它的登录页。
 
-**备份 Ferry 自己的数据**(3.4 只管员工应用的数据库,这里是 Ferry 的):
+**备份**:都存在服务器本机,防不了服务器硬盘损坏(异地备份见任务 3.4)。建议定期把 `/etc/dokploy/ferry-backups` 复制到另一台机器。
 
-- 数据库(应用记录、发布历史、密码哈希、审计日志、访问记录):
+- **每天的定时备份**:北京时间凌晨 3 点后,Ferry 备份每个数据库在运行的应用(已下线的跳过,停用的照常备份),以及 Ferry 自己的数据库和代码包。
+  存在 `/etc/dokploy/ferry-backups/` 下:
 
-  ```bash
-  docker compose exec -T postgres pg_dump -U ferry -d ferry | gzip > ferry-$(date +%F).sql.gz
-  ```
+  | 内容 | 位置 |
+  |---|---|
+  | 应用的数据库 | `<数据库服务名>/daily/<日期>.sql.gz` |
+  | Ferry 自己的数据库 | `_ferry-db/daily/<日期>.sql.gz` |
+  | 代码包(回滚要用) | `_ferry-archives/daily/<日期>.tar` |
 
-  恢复(会丢掉备份之后的所有记录):
+  保留 `DAILY_BACKUP_KEEP_DAYS`(默认 14)天,每个目录至少留最新一份;管理员删除应用时,它的备份一起删掉。
+  备份目录所在磁盘的剩余空间低于 `BACKUP_MIN_FREE_GB`(默认 5)时这一轮不备份;备份失败的每小时重试。这两种情况都告警,每个应用的备份分开告警(见上面“看日志”)。
+- **迁移前备份**:应用每次迁移数据库前备份一份,在 `<数据库服务名>/` 下(定时备份的上一级),每个数据库留最近 `BACKUP_KEEP`(默认 5)份。
+- **升级前备份**:`upgrade.sh` 每次升级前给 Ferry 的数据库备份一份,在 `deploy/backups/` 下,只留最近 `UPGRADE_BACKUP_KEEP`(默认 10,如 `sudo UPGRADE_BACKUP_KEEP=20 ./upgrade.sh`)份,
+  新的备份成功后才删更早的;备份失败时中止升级,一份都不删。
+  `upgrade.sh` 只在你把新的 `deploy/` 目录拷到服务器上时才会更新;换上新脚本后第一次升级,会把已经积下的升级前备份删到只剩 10 份,想保留的先挪到别处。
+- `.env`:里面的 `SECRETS_KEY` 丢了无法补救,要另外保存。
 
-  ```bash
-  docker compose stop ferry
-  docker compose exec -T postgres dropdb -U ferry ferry
-  docker compose exec -T postgres createdb -U ferry ferry
-  gunzip -c ferry-日期.sql.gz | docker compose exec -T postgres psql -U ferry -d ferry
+**恢复**:在服务器上用 root 执行(先 `sudo -i`),备份文件只有 root 能读。下面的命令前一步失败就不往下做:
+先确认备份文件完整,再把现在的库导出一份(`$saved`),然后才删库、导入。导入中途失败时,把 `file` 换成 `$saved` 再执行一遍就回到恢复前的样子。
+
+数据库服务名就是 Dokploy 上这个应用的数据库的名称(形如 `ledger-db-x1y2z3`),可以按应用名找:`ls /etc/dokploy/ferry-backups/ | grep <应用名>`。
+
+**恢复一个应用的数据库**(会丢掉备份之后写进去的数据):
+
+1. 在控制台“管理全部应用”里停用这个应用,免得恢复时还有人在写。
+2. 执行(把 `<数据库服务名>`、`<日期>` 换成实际的):
+
+   ```bash
+   umask 077; set -o pipefail
+   db=<数据库服务名>
+   file=/etc/dokploy/ferry-backups/$db/daily/<日期>.sql.gz   # 用迁移前备份时换成 $db/ 下的那个文件
+   saved=/root/$db-before-restore-$(date +%Y%m%d-%H%M%S).sql.gz
+   cid=$(docker ps -q -f "name=^$db\." | head -n1)
+   gunzip -t "$file" && [ -n "$cid" ] &&
+     docker exec "$cid" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$saved" &&
+     docker exec "$cid" sh -c 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"' &&
+     gunzip -c "$file" | docker exec -i "$cid" sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"' &&
+     echo "恢复完成"
+   ```
+
+3. 在控制台恢复这个应用。
+
+恢复的是备份那天的表结构。如果备份之后发布过改了表结构的版本,恢复后线上的代码可能和表对不上:
+让负责人重新发布一次(迁移会重新执行),或者回滚到备份那天的版本。
+
+**恢复 Ferry 自己的数据库**(会丢掉备份之后的所有记录),在 `deploy/` 目录里执行。导入失败时 Ferry 保持停止:
+
+```bash
+umask 077; set -o pipefail
+file=/etc/dokploy/ferry-backups/_ferry-db/daily/<日期>.sql.gz   # 或者 deploy/backups/ 下的升级前备份
+saved=backups/before-restore-$(date +%Y%m%d-%H%M%S).sql.gz
+mkdir -p backups
+gunzip -t "$file" &&
+  docker compose stop ferry &&
+  docker compose exec -T postgres pg_dump -U ferry -d ferry | gzip > "$saved" &&
+  docker compose exec -T postgres dropdb -U ferry ferry &&
+  docker compose exec -T postgres createdb -U ferry ferry &&
+  gunzip -c "$file" | docker compose exec -T postgres psql -q -v ON_ERROR_STOP=1 -U ferry -d ferry &&
   docker compose start ferry
-  ```
-- 代码包:在命名卷 `ferry-platform_archives` 里,回滚要用。`docker run --rm -v ferry-platform_archives:/a -v "$PWD":/b alpine tar czf /b/archives-$(date +%F).tgz -C /a .`
-- `.env`:里面的 `SECRETS_KEY` 丢了无法补救。
+```
 
-建议每天定时备份数据库,存到另一台机器上。
+**恢复代码包**:代码包在命名卷 `ferry-platform_archives` 里,只有回滚旧版本时用到。
+
+```bash
+docker run --rm -i -v ferry-platform_archives:/a alpine tar xf - -C /a < /etc/dokploy/ferry-backups/_ferry-archives/daily/<日期>.tar
+```
 
 数据库里有员工的个人数据:手机号、密码哈希、审计日志,以及谁哪天打开过哪个应用(访问记录,保留 180 天,过期自动删除)。备份文件也要按这类数据保管。
 

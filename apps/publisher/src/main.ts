@@ -1,4 +1,7 @@
 import { randomBytes } from "node:crypto";
+import { existsSync } from "node:fs";
+import { hostname } from "node:os";
+import { resolve } from "node:path";
 import { DokployPlatform, type ResourceLimits } from "./adapters/dokploy";
 import { DokployClient } from "./adapters/dokploy-client";
 import { FsArchiveStore } from "./adapters/archive-store";
@@ -6,6 +9,7 @@ import { HttpHealthChecker, probeGateway } from "./adapters/health";
 import { GitleaksScanner } from "./adapters/gitleaks";
 import { AuditLog } from "./audit/log";
 import { AccessLog } from "./access/log";
+import { DailyBackup } from "./backup/daily";
 import { Alerts } from "./alerts";
 import { MemoryAuditStore, type AuditStore } from "./audit/store";
 import { PostgresAuditStore } from "./db/postgres-audit-store";
@@ -441,6 +445,25 @@ if (certificates && (instance.initialized || instance.switched) && config.FERRY_
     void certificates.remind((m) => alerts.send(m)).catch((err: Error) => server.log.error(`检查证书到期失败: ${err.message}`));
   setTimeout(remind, 60_000).unref();
   setInterval(remind, 24 * 3600_000).unref();
+}
+
+// 每天的定时本机备份(任务 2.16):每小时查一次,北京时间凌晨 3 点后备份当天的,失败的下个小时重试。
+// Ferry 在容器里运行时(正式部署)也备份它自己的数据库和代码包;本机直接运行时只备份应用的
+if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "dokploy") {
+  const inContainer = existsSync("/.dockerenv");
+  if (!inContainer) server.log.info("Ferry 不在容器里运行:每天的定时备份只备份应用的数据库,不备份 Ferry 自己");
+  const backups = new DailyBackup({
+    platform: adapters.platform,
+    apps: () => service.backupTargets(),
+    self: inContainer ? { container: hostname(), archiveDir: resolve(config.ARCHIVE_DIR) } : undefined,
+    alerts,
+    log: { info: (m) => server.log.info(m), error: (m) => server.log.error(m) },
+    keepDays: config.DAILY_BACKUP_KEEP_DAYS,
+    minFreeBytes: config.BACKUP_MIN_FREE_GB * 1024 ** 3,
+  });
+  const backup = () => void backups.tick().catch((err: Error) => server.log.error(`定时备份出错: ${err.message}`));
+  setTimeout(backup, 5 * 60_000).unref();
+  setInterval(backup, 3600_000).unref();
 }
 
 // 后台低频检查新版本(生产版本且开启检查时):启动 2 分钟后静默查一次,之后每 24 小时一次;失败不发告警

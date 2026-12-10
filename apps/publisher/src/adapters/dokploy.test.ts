@@ -1003,6 +1003,20 @@ describe("网络隔离", () => {
     expect(absent.called("schedule.create")).toHaveLength(0);
   });
 
+  it("cleanupServerSchedules:定时备份中途退出留下的任务(ferry-backup-daily-*)也会回收", async () => {
+    const nowMs = Date.parse("2026-12-11T10:00:00.000Z");
+    const { client, called } = fakeDokploy({
+      "schedule.list": () => [
+        { scheduleId: "daily-left", name: `ferry-backup-daily-${nowMs - 45 * 60_000}-3`, enabled: false, deployments: [] },
+        { scheduleId: "admin-named", name: "ferry-backup-daily", enabled: false, createdAt: "2026-11-01T00:00:00.000Z", deployments: [] },
+      ],
+      "schedule.delete": () => true,
+    });
+    const platform = new DokployPlatform(client, { isolateApps: false, sleep: async () => {}, now: () => new Date(nowMs) });
+    expect(await platform.cleanupServerSchedules({ minAgeMs: 30 * 60_000 })).toBe(1);
+    expect(called("schedule.delete").map((c) => c.input.scheduleId)).toEqual(["daily-left"]);
+  });
+
   it("cleanupServerSchedules:防跨网创建竞态、跳过管理员自建/启用中/超时未停任务,单条报错不阻塞后续回收", async () => {
     let nowMs = Date.parse("2026-11-28T10:00:00.000Z");
     let runningChecks = 0;
