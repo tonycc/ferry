@@ -181,6 +181,47 @@ export const personalTokens = pgTable(
 );
 
 /**
+ * MCP 浏览器授权(OAuth)签发的访问令牌和刷新令牌,只存哈希。
+ * 每次授权对应 personal_tokens 里的一行(个人令牌页上看到的那一条),作废它就作废这里挂在它下面的全部令牌。
+ * 刷新令牌用过一次就记下 used_at 并换新的;已用过的再被用,当作泄露,作废整条授权
+ */
+export const oauthTokens = pgTable(
+  "oauth_tokens",
+  {
+    tokenHash: text("token_hash").primaryKey(),
+    grantId: uuid("grant_id")
+      .notNull()
+      .references(() => personalTokens.id, { onDelete: "cascade" }),
+    /** access 或 refresh */
+    kind: text("kind").notNull(),
+    clientId: text("client_id").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    /** 刷新令牌换过新令牌的时间 */
+    usedAt: timestamp("used_at", { withTimezone: true }),
+  },
+  (t) => [index("oauth_tokens_grant_idx").on(t.grantId), index("oauth_tokens_expires_idx").on(t.expiresAt)],
+);
+
+/** OAuth 授权码:员工点“允许”时写入,agent 换令牌时取出并删除(只能用一次),很快过期。只存哈希 */
+export const oauthCodes = pgTable(
+  "oauth_codes",
+  {
+    codeHash: text("code_hash").primaryKey(),
+    userId: text("user_id").notNull(),
+    clientId: text("client_id").notNull(),
+    clientName: text("client_name").notNull(),
+    redirectUri: text("redirect_uri").notNull(),
+    /** 授权请求里显式带了 redirect_uri:换令牌时也必须带上 */
+    redirectUriGiven: boolean("redirect_uri_given").notNull(),
+    codeChallenge: text("code_challenge").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [index("oauth_codes_expires_idx").on(t.expiresAt)],
+);
+
+/**
  * 审计日志(任务 3.3),只追加。不引用 apps 表:应用被彻底删除后记录还要保留。
  * 应用名会被重新使用,所以同时记下当时的负责人
  */

@@ -1,6 +1,6 @@
-import { and, desc, eq, lte } from "drizzle-orm";
+import { and, desc, eq, isNull, lte } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { AuthStore, InitialPasswordRecord, PasswordRecord, PersonalToken, Session } from "../auth/store";
+import type { AuthStore, InitialPasswordRecord, OAuthCode, OAuthToken, PasswordRecord, PersonalToken, Session } from "../auth/store";
 import * as schema from "./schema";
 
 export class PostgresAuthStore implements AuthStore {
@@ -115,6 +115,52 @@ export class PostgresAuthStore implements AuthStore {
       .where(eq(schema.personalTokens.userId, userId))
       .orderBy(desc(schema.personalTokens.createdAt));
     return rows.map(toToken);
+  }
+
+  async getToken(id: string) {
+    const [row] = await this.db.select().from(schema.personalTokens).where(eq(schema.personalTokens.id, id));
+    return row && toToken(row);
+  }
+
+  async saveOAuthCode(code: OAuthCode) {
+    await this.db.insert(schema.oauthCodes).values(code);
+  }
+
+  async takeOAuthCode(codeHash: string) {
+    const [row] = await this.db.delete(schema.oauthCodes).where(eq(schema.oauthCodes.codeHash, codeHash)).returning();
+    return row;
+  }
+
+  async saveOAuthTokens(tokens: OAuthToken[]) {
+    // 一条 INSERT 写入全部,数据库保证要么都写上要么都没写上
+    await this.db.insert(schema.oauthTokens).values(tokens.map((t) => ({ ...t, usedAt: t.usedAt ?? null })));
+  }
+
+  async getOAuthToken(tokenHash: string) {
+    const [row] = await this.db.select().from(schema.oauthTokens).where(eq(schema.oauthTokens.tokenHash, tokenHash));
+    return row && { ...row, kind: row.kind as OAuthToken["kind"], usedAt: row.usedAt ?? undefined };
+  }
+
+  async useRefreshToken(tokenHash: string, at: Date) {
+    const t = schema.oauthTokens;
+    const updated = await this.db
+      .update(t)
+      .set({ usedAt: at })
+      .where(and(eq(t.tokenHash, tokenHash), eq(t.kind, "refresh"), isNull(t.usedAt)))
+      .returning({ tokenHash: t.tokenHash });
+    return updated.length > 0;
+  }
+
+  async deleteExpiredOAuth(now: Date) {
+    const codes = await this.db
+      .delete(schema.oauthCodes)
+      .where(lte(schema.oauthCodes.expiresAt, now))
+      .returning({ h: schema.oauthCodes.codeHash });
+    const tokens = await this.db
+      .delete(schema.oauthTokens)
+      .where(lte(schema.oauthTokens.expiresAt, now))
+      .returning({ h: schema.oauthTokens.tokenHash });
+    return codes.length + tokens.length;
   }
 }
 

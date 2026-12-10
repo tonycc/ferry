@@ -1,7 +1,7 @@
-import { createHash, randomBytes } from "node:crypto";
+import { createHash } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Directory } from "../adapters/types";
-import type { AuthService } from "../auth/service";
+import { OAuthGrantError, type AuthService, type OAuthTokens } from "../auth/service";
 import { requireSameOrigin, sessionUserFrom } from "../identity";
 import { PAGE_STYLE } from "./pages";
 
@@ -11,11 +11,11 @@ import { PAGE_STYLE } from "./pages";
  * agent 的配置里只写 /mcp 地址;第一次连接拿到 401 后,按 WWW-Authenticate 找到这里的元数据,
  * 自己注册客户端、打开浏览器。员工在 Ferry 的页面上用手机号和密码登录、点“允许”,agent 再用授权码换令牌。
  *
- * 换到的令牌就是个人令牌(名称是 agent 的名字):个人令牌页能看到、能作废,离职自动失效,记审计日志,
- * 和手动生成的令牌完全一样。
+ * 每次授权在个人令牌页上是一行(名称是 agent 的名字):能作废,离职自动失效,记审计日志。
+ * agent 拿到的是短期访问令牌(1 小时)和刷新令牌(30 天,每次使用换新的),到期前自己续期;
+ * 授权码、令牌都存在数据库里(只存哈希),见 AuthService 的 OAuth 部分。
  *
- * 原型的取舍:客户端注册不落库(客户端信息编码在 client_id 里),授权码只在内存里(60 秒有效,只能用一次);
- * 令牌不过期、没有刷新令牌(响应里的 expires_in 是给客户端看的,见 ADVERTISED_TOKEN_TTL_SECONDS)。
+ * 客户端注册不落库:客户端信息编码在 client_id 里,回调地址只接受本机,名称本来就是客户端自报的。
  */
 
 export interface OAuthRouteOptions {
@@ -27,7 +27,6 @@ export interface OAuthRouteOptions {
    */
   trustedOrigins?: readonly string[];
   allowedOrigins: ReadonlySet<string>;
-  now?: () => number;
 }
 
 /** registerOAuthRoutes 交给 /mcp 用的:没带令牌时的 WWW-Authenticate */
@@ -35,12 +34,6 @@ export interface OAuthRoutes {
   wwwAuthenticate(req: FastifyRequest): string;
 }
 
-const CODE_TTL_MS = 60_000;
-/**
- * 告诉 agent 的令牌有效期。令牌本身不过期(作废、离职时失效),但有的客户端不给 expires_in 就当作立刻过期
- * (WorkBuddy 按 expires_in 缺省为 0 计算,没有刷新令牌时每次都要求重新授权),所以给一个足够长的值
- */
-const ADVERTISED_TOKEN_TTL_SECONDS = 365 * 24 * 3600;
 const CLIENT_PREFIX = "fc_";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const MAX_CLIENT_NAME = 40;
@@ -48,17 +41,6 @@ const MAX_CLIENT_NAME = 40;
 interface Client {
   name: string;
   redirectUris: string[];
-}
-
-interface PendingCode {
-  userId: string;
-  clientId: string;
-  client: Client;
-  redirectUri: string;
-  /** 授权请求里显式带了 redirect_uri:换令牌时也必须带上(RFC 6749 4.1.3) */
-  redirectUriGiven: boolean;
-  challenge: string;
-  expiresAt: number;
 }
 
 /** 授权请求里认得的参数;表单只回填这些,其他参数一律丢掉 */
@@ -70,10 +52,8 @@ export function registerOAuthRoutes(
   directory: Directory,
   options: OAuthRouteOptions,
 ): OAuthRoutes {
-  const now = options.now ?? Date.now;
   const publicOrigin = new URL(options.publicUrl).origin;
   const trusted = options.trustedOrigins ? new Set(options.trustedOrigins.map((o) => new URL(o).origin)) : undefined;
-  const codes = new Map<string, PendingCode>();
 
   /** 请求方看到的 Ferry 地址:agent 用哪个地址连上来,元数据里就给哪个地址;不是 Ferry 自己的地址时用 publicUrl */
   const requestOrigin = (req: FastifyRequest): string => {
@@ -86,11 +66,6 @@ export function registerOAuthRoutes(
       return publicOrigin;
     }
     return !trusted || trusted.has(origin) ? origin : publicOrigin;
-  };
-
-  const sweep = () => {
-    const t = now();
-    for (const [key, code] of codes) if (code.expiresAt <= t) codes.delete(key);
   };
 
   // ---- 元数据 ----
@@ -111,7 +86,7 @@ export function registerOAuthRoutes(
       token_endpoint: `${origin}/oauth/token`,
       registration_endpoint: `${origin}/oauth/register`,
       response_types_supported: ["code"],
-      grant_types_supported: ["authorization_code"],
+      grant_types_supported: ["authorization_code", "refresh_token"],
       code_challenge_methods_supported: ["S256"],
       token_endpoint_auth_methods_supported: ["none"],
     };
@@ -132,7 +107,7 @@ export function registerOAuthRoutes(
       client_name: name,
       redirect_uris: redirectUris,
       token_endpoint_auth_method: "none",
-      grant_types: ["authorization_code"],
+      grant_types: ["authorization_code", "refresh_token"],
       response_types: ["code"],
     });
   });
@@ -228,31 +203,39 @@ export function registerOAuthRoutes(
         return reply.redirect(withParams(checked.redirectUri, { error: "access_denied", state: form.state }));
       }
 
-      sweep();
-      const code = randomBytes(32).toString("base64url");
-      codes.set(sha256(code), {
+      const code = await auth.createOAuthCode({
         userId,
         clientId: form.client_id!,
-        client: checked.client,
+        clientName: checked.client.name,
         redirectUri: checked.redirectUri,
+        // 授权请求里显式带了 redirect_uri:换令牌时也必须带上(RFC 6749 4.1.3)
         redirectUriGiven: form.redirect_uri !== undefined,
-        challenge: checked.challenge,
-        expiresAt: now() + CODE_TTL_MS,
+        codeChallenge: checked.challenge,
       });
       return reply.redirect(withParams(checked.redirectUri, { code, state: form.state }));
     });
 
-    // ---- 用授权码换令牌 ----
+    // ---- 换令牌:授权码,或者刷新令牌续期 ----
 
     scope.post<{ Body: Record<string, string | undefined> }>("/oauth/token", async (req, reply) => {
       const form = req.body ?? {};
+      if (form.grant_type === "refresh_token") {
+        if (!form.refresh_token) return oauthError(reply, "invalid_request", "缺少 refresh_token");
+        // 公开客户端续期时必须带 client_id(OAuth 2.1),用来核对刷新令牌是不是发给这个客户端的
+        if (!form.client_id) return oauthError(reply, "invalid_request", "缺少 client_id");
+        try {
+          return sendTokens(reply, await auth.refreshOAuth(form.refresh_token, form.client_id));
+        } catch (err) {
+          if (err instanceof OAuthGrantError) return oauthError(reply, "invalid_grant", err.message);
+          throw err;
+        }
+      }
       if (form.grant_type !== "authorization_code") return oauthError(reply, "unsupported_grant_type");
       if (!form.code || !form.code_verifier) return oauthError(reply, "invalid_request", "缺少 code 或 code_verifier");
 
-      const key = sha256(form.code);
-      const pending = codes.get(key);
-      codes.delete(key); // 只能用一次,不管这次成不成功
-      if (!pending || pending.expiresAt <= now()) return oauthError(reply, "invalid_grant", "授权码无效或已过期");
+      // 取出即作废:只能用一次,不管这次成不成功
+      const pending = await auth.takeOAuthCode(form.code);
+      if (!pending) return oauthError(reply, "invalid_grant", "授权码无效或已过期");
       if (form.client_id && form.client_id !== pending.clientId) {
         return oauthError(reply, "invalid_grant", "client_id 不一致");
       }
@@ -260,16 +243,12 @@ export function registerOAuthRoutes(
       if (form.redirect_uri && !sameRedirect(pending.redirectUri, form.redirect_uri)) {
         return oauthError(reply, "invalid_grant", "redirect_uri 不一致");
       }
-      if (createHash("sha256").update(form.code_verifier).digest("base64url") !== pending.challenge) {
+      if (createHash("sha256").update(form.code_verifier).digest("base64url") !== pending.codeChallenge) {
         return oauthError(reply, "invalid_grant", "code_verifier 不对");
       }
 
-      // 同一个 agent 重新授权(换了电脑、清了缓存)时,作废它以前领的令牌,免得永不过期的令牌越积越多
-      const label = `${pending.client.name}(浏览器授权)`.slice(0, 60);
-      const previous = (await auth.listTokens(pending.userId)).filter((t) => t.label === label && !t.revoked);
-      const token = await auth.createToken(pending.userId, label);
-      for (const old of previous) await auth.revokeToken(pending.userId, old.id);
-      return reply.header("cache-control", "no-store").send({ access_token: token.token, token_type: "Bearer", expires_in: ADVERTISED_TOKEN_TTL_SECONDS });
+      const label = `${pending.clientName}(浏览器授权)`.slice(0, 60);
+      return sendTokens(reply, await auth.grantOAuth(pending.userId, pending.clientId, label));
     });
   });
 
@@ -320,8 +299,13 @@ function withParams(base: string, params: Record<string, string | undefined>): s
   return url.toString();
 }
 
-function sha256(value: string): string {
-  return createHash("sha256").update(value).digest("hex");
+function sendTokens(reply: FastifyReply, tokens: OAuthTokens) {
+  return reply.header("cache-control", "no-store").send({
+    access_token: tokens.accessToken,
+    token_type: "Bearer",
+    expires_in: tokens.expiresIn,
+    refresh_token: tokens.refreshToken,
+  });
 }
 
 function oauthError(reply: FastifyReply, error: string, description?: string) {

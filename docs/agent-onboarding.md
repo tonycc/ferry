@@ -180,6 +180,10 @@ agent 连上 Ferry 时会收到一份使用说明(何时向你确认、如何打
   回调地址只接受本机(`127.0.0.1`、`localhost`)。已验证:WorkBuddy 5.12(在 MCP 设置里点授权按钮发起,不会自动打开浏览器)、
   MCP 官方 SDK 的客户端。已知 Antigravity(`agy`)不支持:配置里没有令牌时它直接忽略这个服务。
   换令牌的响应要带 `expires_in`:WorkBuddy 缺省按 0 计算,不带就当作令牌立刻过期。
+- 每次浏览器授权在个人令牌页上是一行;agent 拿到的是访问令牌(1 小时)和刷新令牌(30 天,每次续期换新的),
+  都只存哈希,和授权码一起放在 `oauth_tokens`、`oauth_codes` 两张表里。agent 到期前自己续期,员工无感;
+  连续 30 天没用才要重新授权。已经换过的刷新令牌在 30 秒宽限期内再被用(响应丢了重试、两个进程同时续期)照常续期,
+  超过宽限期再被用当作泄露,整条授权作废。续期必须带 `client_id`。
 
 - agent 收到的使用说明是 [apps/publisher/src/mcp/agent-guide.md](../apps/publisher/src/mcp/agent-guide.md),
   作为 MCP 的 `instructions` 在连接时发出。改流程时同步改它。
