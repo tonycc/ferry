@@ -131,8 +131,9 @@ export class PostgresAuthStore implements AuthStore {
     return row;
   }
 
-  async saveOAuthToken(token: OAuthToken) {
-    await this.db.insert(schema.oauthTokens).values({ ...token, usedAt: token.usedAt ?? null });
+  async saveOAuthTokens(tokens: OAuthToken[]) {
+    // 一条 INSERT 写入全部,数据库保证要么都写上要么都没写上
+    await this.db.insert(schema.oauthTokens).values(tokens.map((t) => ({ ...t, usedAt: t.usedAt ?? null })));
   }
 
   async getOAuthToken(tokenHash: string) {

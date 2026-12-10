@@ -1088,6 +1088,15 @@ describe("MCP 的浏览器授权(OAuth)", () => {
     expect(renewed.json().refresh_token).not.toBe(token.refresh_token);
     expect((await call(renewed.json().access_token)).statusCode).toBe(200);
 
+    const noClient = await app.inject({
+      method: "POST",
+      url: "/oauth/token",
+      headers: { ...HOST, ...FORM },
+      payload: new URLSearchParams({ grant_type: "refresh_token", refresh_token: renewed.json().refresh_token }).toString(),
+    });
+    expect(noClient.json()).toMatchObject({ error: "invalid_request", error_description: "缺少 client_id" });
+
+    now = new Date(now.getTime() + 31_000);
     const reused = await refresh(token.refresh_token);
     expect(reused.statusCode).toBe(400);
     expect(reused.json()).toMatchObject({ error: "invalid_grant" });
@@ -1129,7 +1138,7 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     expect(await auth.takeOAuthCode(late)).toBeUndefined();
   });
 
-  it("访问令牌 1 小时后失效,用刷新令牌换一对新的;旧刷新令牌再用一次就作废整条授权", async () => {
+  it("访问令牌 1 小时后失效,用刷新令牌换一对新的;旧刷新令牌过了宽限期再用就作废整条授权", async () => {
     const { auth, time } = setup(c.createAuth());
     const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
     expect(await auth.tokenUser(first.accessToken)).toBe("dingtalk:alice");
@@ -1140,7 +1149,14 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
     expect((await auth.listTokens("dingtalk:alice")).filter((t) => !t.revoked)).toHaveLength(1);
 
-    // 已经换过的刷新令牌又被用:当作泄露,整条授权作废,新令牌也不能用了
+    // 宽限期(30 秒)内拿旧的重试(响应丢了、两个进程同时续期):照常换一对新的,授权不作废
+    time.advance(29_000);
+    const retried = await auth.refreshOAuth(first.refreshToken, "fc_client");
+    expect(await auth.tokenUser(retried.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+
+    // 过了宽限期又被用:当作泄露,整条授权作废,新令牌也不能用了
+    time.advance(2_000);
     await expect(auth.refreshOAuth(first.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
     expect(await auth.tokenUser(second.accessToken)).toBeUndefined();
     await expect(auth.refreshOAuth(second.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
@@ -1166,6 +1182,20 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     directory.replace(org({ aliceActive: false }));
     expect(await auth.tokenUser(leaving.accessToken)).toBeUndefined();
     await expect(auth.refreshOAuth(leaving.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
+  });
+
+  it("存新令牌失败时旧刷新令牌不作废,客户端重试即可", async () => {
+    const store = c.createAuth();
+    const { auth } = setup(store);
+    const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
+    const save = store.saveOAuthTokens.bind(store);
+    store.saveOAuthTokens = async () => {
+      throw new Error("数据库暂时不可用");
+    };
+    await expect(auth.refreshOAuth(first.refreshToken, "fc_client")).rejects.toThrow("数据库暂时不可用");
+    store.saveOAuthTokens = save;
+    const second = await auth.refreshOAuth(first.refreshToken, "fc_client");
+    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
   });
 
   it("同一个 agent 重新授权,以前的授权作废;定期清理过期的授权码和令牌", async () => {

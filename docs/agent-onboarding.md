@@ -182,7 +182,8 @@ agent 连上 Ferry 时会收到一份使用说明(何时向你确认、如何打
   换令牌的响应要带 `expires_in`:WorkBuddy 缺省按 0 计算,不带就当作令牌立刻过期。
 - 每次浏览器授权在个人令牌页上是一行;agent 拿到的是访问令牌(1 小时)和刷新令牌(30 天,每次续期换新的),
   都只存哈希,和授权码一起放在 `oauth_tokens`、`oauth_codes` 两张表里。agent 到期前自己续期,员工无感;
-  连续 30 天没用才要重新授权。已经换过的刷新令牌再被用,当作泄露,整条授权作废。
+  连续 30 天没用才要重新授权。已经换过的刷新令牌在 30 秒宽限期内再被用(响应丢了重试、两个进程同时续期)照常续期,
+  超过宽限期再被用当作泄露,整条授权作废。续期必须带 `client_id`。
 
 - agent 收到的使用说明是 [apps/publisher/src/mcp/agent-guide.md](../apps/publisher/src/mcp/agent-guide.md),
   作为 MCP 的 `instructions` 在连接时发出。改流程时同步改它。

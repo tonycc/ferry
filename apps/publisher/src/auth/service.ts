@@ -28,6 +28,11 @@ export interface AuthConfig {
   oauthCodeTtlMs: number;
   oauthAccessTtlMs: number;
   oauthRefreshTtlMs: number;
+  /**
+   * 换过新令牌的刷新令牌,这段时间内再被用不算泄露,照常换一对新的:续期的响应在网络上丢了、客户端拿旧的重试,
+   * 或者同一个客户端的两个进程同时续期,都会这样。超过这段时间再用才作废整条授权
+   */
+  oauthRefreshReuseGraceMs: number;
   now: () => Date;
 }
 
@@ -40,6 +45,7 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   oauthCodeTtlMs: 60_000,
   oauthAccessTtlMs: 3600_000,
   oauthRefreshTtlMs: 30 * 24 * 3600_000,
+  oauthRefreshReuseGraceMs: 30_000,
   now: () => new Date(),
 };
 
@@ -626,24 +632,29 @@ export class AuthService {
   }
 
   /**
-   * 用刷新令牌换一对新令牌,旧的刷新令牌随即作废。已经用过的刷新令牌又被用(可能是泄露后被别人用了),
-   * 作废整条授权,本人要重新授权
+   * 用刷新令牌换一对新令牌,旧的刷新令牌随即作废。已经换过的刷新令牌在宽限期(oauthRefreshReuseGraceMs)内再被用,
+   * 照常换一对新的;超过宽限期再被用(可能是泄露后被别人用了),作废整条授权,本人要重新授权。
+   * clientId 必须和签发时的一致(公开客户端续期时必须带 client_id)
    */
-  async refreshOAuth(refreshToken: string, clientId: string | undefined): Promise<OAuthTokens> {
+  async refreshOAuth(refreshToken: string, clientId: string): Promise<OAuthTokens> {
     const invalid = () => new OAuthGrantError("刷新令牌无效或已过期,请重新授权");
     if (!refreshToken.startsWith(OAUTH_REFRESH_PREFIX)) throw invalid();
     const hash = hashToken(refreshToken);
     const record = await this.store.getOAuthToken(hash);
     const now = this.config.now();
     if (!record || record.kind !== "refresh" || record.expiresAt <= now) throw invalid();
-    if (clientId !== undefined && clientId !== record.clientId) throw invalid();
+    if (clientId !== record.clientId) throw invalid();
     const grant = await this.store.getToken(record.grantId);
     if (!grant || grant.revokedAt || !(await this.directory.isActive(grant.userId))) throw invalid();
-    if (record.usedAt || !(await this.store.useRefreshToken(hash, now))) {
+    if (record.usedAt && now.getTime() - record.usedAt.getTime() > this.config.oauthRefreshReuseGraceMs) {
       await this.revokeToken(grant.userId, grant.id);
       throw new OAuthGrantError("刷新令牌已经用过,这条授权已作废,请重新授权");
     }
-    return this.issueOAuthTokens(grant.id, record.clientId);
+    // 先存好新令牌再作废旧的:存的时候出错,旧刷新令牌还能用,客户端重试即可。
+    // 两个请求同时续期时都能拿到新令牌(后标记的那个标记不上,也在宽限期内)
+    const tokens = await this.issueOAuthTokens(grant.id, record.clientId);
+    if (!record.usedAt) await this.store.useRefreshToken(hash, now);
+    return tokens;
   }
 
   private async issueOAuthTokens(grantId: string, clientId: string): Promise<OAuthTokens> {
@@ -651,18 +662,11 @@ export class AuthService {
     const accessToken = OAUTH_ACCESS_PREFIX + randomBytes(32).toString("base64url");
     const refreshToken = OAUTH_REFRESH_PREFIX + randomBytes(32).toString("base64url");
     const base = { grantId, clientId, createdAt: now };
-    await this.store.saveOAuthToken({
-      ...base,
-      tokenHash: hashToken(accessToken),
-      kind: "access",
-      expiresAt: new Date(now.getTime() + this.config.oauthAccessTtlMs),
-    });
-    await this.store.saveOAuthToken({
-      ...base,
-      tokenHash: hashToken(refreshToken),
-      kind: "refresh",
-      expiresAt: new Date(now.getTime() + this.config.oauthRefreshTtlMs),
-    });
+    // 一次写入一对:要么都存上,要么都没存上
+    await this.store.saveOAuthTokens([
+      { ...base, tokenHash: hashToken(accessToken), kind: "access", expiresAt: new Date(now.getTime() + this.config.oauthAccessTtlMs) },
+      { ...base, tokenHash: hashToken(refreshToken), kind: "refresh", expiresAt: new Date(now.getTime() + this.config.oauthRefreshTtlMs) },
+    ]);
     return { accessToken, refreshToken, expiresIn: Math.floor(this.config.oauthAccessTtlMs / 1000) };
   }
 }

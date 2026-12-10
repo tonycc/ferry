@@ -110,7 +110,8 @@ export interface AuthStore {
   saveOAuthCode(code: OAuthCode): Promise<void>;
   /** 取出并删除授权码(两个请求同时来,只有一个拿得到);不存在时返回 undefined */
   takeOAuthCode(codeHash: string): Promise<OAuthCode | undefined>;
-  saveOAuthToken(token: OAuthToken): Promise<void>;
+  /** 一次写入多个令牌(访问令牌和刷新令牌成对写入):要么都写上,要么都没写上 */
+  saveOAuthTokens(tokens: OAuthToken[]): Promise<void>;
   getOAuthToken(tokenHash: string): Promise<OAuthToken | undefined>;
   /** 把还没用过的刷新令牌标记为已用;已经用过(或不存在)时返回 false,两个请求同时刷新只有一个成功 */
   useRefreshToken(tokenHash: string, at: Date): Promise<boolean>;
@@ -225,8 +226,9 @@ export class MemoryAuthStore implements AuthStore {
     return code;
   }
 
-  async saveOAuthToken(token: OAuthToken) {
-    this.oauthTokens.set(token.tokenHash, structuredClone(token));
+  async saveOAuthTokens(tokens: OAuthToken[]) {
+    if (tokens.some((t) => this.oauthTokens.has(t.tokenHash))) throw new Error("令牌哈希重复");
+    for (const token of tokens) this.oauthTokens.set(token.tokenHash, structuredClone(token));
   }
 
   async getOAuthToken(tokenHash: string) {

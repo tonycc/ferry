@@ -221,6 +221,8 @@ export function registerOAuthRoutes(
       const form = req.body ?? {};
       if (form.grant_type === "refresh_token") {
         if (!form.refresh_token) return oauthError(reply, "invalid_request", "缺少 refresh_token");
+        // 公开客户端续期时必须带 client_id(OAuth 2.1),用来核对刷新令牌是不是发给这个客户端的
+        if (!form.client_id) return oauthError(reply, "invalid_request", "缺少 client_id");
         try {
           return sendTokens(reply, await auth.refreshOAuth(form.refresh_token, form.client_id));
         } catch (err) {
