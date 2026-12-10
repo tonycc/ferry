@@ -914,7 +914,7 @@ describe("MCP 的浏览器授权(OAuth)", () => {
       });
     const token = await exchange(verifier);
     expect(token.statusCode).toBe(200);
-    expect(token.json()).toMatchObject({ token_type: "Bearer" });
+    expect(token.json()).toMatchObject({ token_type: "Bearer", expires_in: 365 * 24 * 3600 });
     const accessToken = token.json().access_token as string;
     expect(accessToken.startsWith(TOKEN_PREFIX)).toBe(true);
 

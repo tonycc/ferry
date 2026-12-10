@@ -15,7 +15,7 @@ import { PAGE_STYLE } from "./pages";
  * 和手动生成的令牌完全一样。
  *
  * 原型的取舍:客户端注册不落库(客户端信息编码在 client_id 里),授权码只在内存里(60 秒有效,只能用一次);
- * 令牌不过期、没有刷新令牌。
+ * 令牌不过期、没有刷新令牌(响应里的 expires_in 是给客户端看的,见 ADVERTISED_TOKEN_TTL_SECONDS)。
  */
 
 export interface OAuthRouteOptions {
@@ -36,6 +36,11 @@ export interface OAuthRoutes {
 }
 
 const CODE_TTL_MS = 60_000;
+/**
+ * 告诉 agent 的令牌有效期。令牌本身不过期(作废、离职时失效),但有的客户端不给 expires_in 就当作立刻过期
+ * (WorkBuddy 按 expires_in 缺省为 0 计算,没有刷新令牌时每次都要求重新授权),所以给一个足够长的值
+ */
+const ADVERTISED_TOKEN_TTL_SECONDS = 365 * 24 * 3600;
 const CLIENT_PREFIX = "fc_";
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const MAX_CLIENT_NAME = 40;
@@ -264,7 +269,7 @@ export function registerOAuthRoutes(
       const previous = (await auth.listTokens(pending.userId)).filter((t) => t.label === label && !t.revoked);
       const token = await auth.createToken(pending.userId, label);
       for (const old of previous) await auth.revokeToken(pending.userId, old.id);
-      return reply.header("cache-control", "no-store").send({ access_token: token.token, token_type: "Bearer" });
+      return reply.header("cache-control", "no-store").send({ access_token: token.token, token_type: "Bearer", expires_in: ADVERTISED_TOKEN_TTL_SECONDS });
     });
   });
 
