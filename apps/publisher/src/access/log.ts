@@ -6,24 +6,14 @@
  * 按天记“谁访问过哪个应用”(同一天同一人只算一次,重启、多次写库都不会重复算),另记每个应用的最近访问时间。
  */
 
-/** 按北京时间分天:容器里通常没设时区(UTC),按进程时区分天会在早上 8 点换日 */
-export const ACCESS_TIME_ZONE = "Asia/Shanghai";
+import { chinaTime } from "../time";
+
 /** 按天的访问记录保留多久 */
 export const ACCESS_RETENTION_DAYS = 180;
 
-const dayFormat = new Intl.DateTimeFormat("en-US", {
-  timeZone: ACCESS_TIME_ZONE,
-  year: "numeric",
-  month: "2-digit",
-  day: "2-digit",
-  numberingSystem: "latn",
-});
-
-/** 某个时刻在北京时间是哪一天,格式 YYYY-MM-DD(自己拼年月日,不依赖区域设置的日期格式) */
+/** 某个时刻在北京时间是哪一天,格式 YYYY-MM-DD */
 export function accessDay(at: Date): string {
-  const parts = dayFormat.formatToParts(at);
-  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
-  return `${part("year")}-${part("month")}-${part("day")}`;
+  return chinaTime(at).day;
 }
 
 /** 某人某天访问过某个应用 */

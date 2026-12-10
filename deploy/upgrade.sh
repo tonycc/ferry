@@ -14,6 +14,7 @@
 #   UPDATE_CHECK_REPO     自动查询最新版本的 GitHub 仓库(默认 tonycc/ferry)
 #   UPDATE_CHECK_API_URL  GitHub API 根地址(默认 https://api.github.com)
 #   BACKUP_DIR            数据库备份目录(默认 <deploy目录>/backups)
+#   UPGRADE_BACKUP_KEEP   升级前备份只留最近几份(默认 10);新的备份成功后才删更早的
 #   SKIP_BACKUP=1         跳过升级前数据库备份(不推荐)
 #   HEALTH_TIMEOUT        等待健康检查的最长秒数(默认 120)
 set -euo pipefail
@@ -24,11 +25,17 @@ FERRY_IMAGE_REPO="${FERRY_IMAGE_REPO:-ghcr.io/tonycc/ferry}"
 UPDATE_CHECK_REPO="${UPDATE_CHECK_REPO:-tonycc/ferry}"
 UPDATE_CHECK_API_URL="${UPDATE_CHECK_API_URL:-https://api.github.com}"
 BACKUP_DIR="${BACKUP_DIR:-$DEPLOY_DIR/backups}"
+UPGRADE_BACKUP_KEEP="${UPGRADE_BACKUP_KEEP:-10}"
 HEALTH_TIMEOUT="${HEALTH_TIMEOUT:-120}"
 HEALTH_POLL_INTERVAL="${HEALTH_POLL_INTERVAL:-3}"
 
 step() { printf '\n==> %s\n' "$*"; }
 fail() { echo "升级没有完成:$*" >&2; exit 1; }
+
+# 写错了(0、空、不是数字)会把刚做的备份也删掉,所以先检查
+case "$UPGRADE_BACKUP_KEEP" in
+  '' | *[!0-9]* | 0*) fail "UPGRADE_BACKUP_KEEP 要是不小于 1 的整数,现在是“$UPGRADE_BACKUP_KEEP”" ;;
+esac
 
 env_value() {
   sed -n "s/^$1=//p" "$ENV_FILE" | tail -1
@@ -174,6 +181,17 @@ backup_database() {
     fail "数据库备份文件为空,已中止升级"
   }
   echo "数据库已备份到 $BACKUP_FILE"
+  prune_backups
+}
+
+# 升级前备份只留最近 UPGRADE_BACKUP_KEEP 份。只认本脚本生成的 ferry-<日期>-<时间>.sql.gz(文件名按时间排序),
+# 目录里别的文件不动;只在新的备份成功后调用
+prune_backups() {
+  local old
+  old="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'ferry-*.sql.gz' | grep -E '/ferry-[0-9]{8}-[0-9]{6}\.sql\.gz$' | LC_ALL=C sort -r | tail -n +$((UPGRADE_BACKUP_KEEP + 1)) || true)"
+  [ -n "$old" ] || return 0
+  printf '%s\n' "$old" | while IFS= read -r file; do rm -f -- "$file"; done
+  echo "已删掉更早的升级前备份,只留最近 $UPGRADE_BACKUP_KEEP 份"
 }
 
 wait_healthy() {

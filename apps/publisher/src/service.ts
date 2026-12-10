@@ -1244,6 +1244,13 @@ export class PublisherService {
     return (await this.store.listApps()).map((app) => app.name);
   }
 
+  /** 每天定时备份的应用:有数据库、没下线的(停用的应用数据库还在运行,也备份) */
+  async backupTargets(): Promise<{ name: string; databaseId: string }[]> {
+    return (await this.store.listApps()).flatMap((app) =>
+      app.platform.databaseId && !app.unpublishedAt ? [{ name: app.name, databaseId: app.platform.databaseId }] : [],
+    );
+  }
+
   /** 网关用:应用当前允许的健康检查路径集合(正在验证或线上 LIVE 版本,忽略失败/已回滚记录,缓存在内存里) */
   async healthcheckPaths(appName: string): Promise<readonly string[]> {
     const cached = this.healthchecks.get(appName);

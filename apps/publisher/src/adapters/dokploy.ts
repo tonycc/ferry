@@ -32,7 +32,10 @@ export interface DokployPlatformOptions {
   commandTimeoutMs?: number;
   /** 新建数据库用的镜像 */
   postgresImage?: string;
-  /** 迁移前备份存放的目录(Dokploy 所在服务器上) */
+  /**
+   * 备份存放的目录(Dokploy 所在服务器上):迁移前备份在 <数据库服务名>/ 下,每天的定时备份在 <数据库服务名>/daily/ 下,
+   * Ferry 自己的在 _ferry-db/daily/、_ferry-archives/daily/ 下
+   */
   backupRoot?: string;
   /** 每个数据库保留最近几份备份,更早的在备份成功后删除 */
   backupKeep?: number;
@@ -85,6 +88,9 @@ const BACKUP_SCHEDULE_PREFIX = "ferry-backup-";
 const NEVER = "0 0 1 1 *";
 /** 拼进备份脚本的名称只允许这些字符,防止注入 */
 const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+/** 定时备份的脚本输出里带这个前缀的一行是给 Ferry 读的结果 */
+const DAILY_MARK = "FERRY_DAILY_BACKUP";
 
 interface DokployProject {
   projectId: string;
@@ -674,6 +680,136 @@ export class DokployPlatform implements DeployPlatform {
     return file;
   }
 
+  /**
+   * 定时备份一轮开始前:清掉 beforeDay 之前的定时备份(只看各目录下的 daily/,迁移前备份在上一级,不碰),
+   * 每个目录至少留最新一份;顺带删掉以前没写完的临时文件。返回删掉的文件数和剩余空间
+   */
+  async prepareDailyBackup(input: { day: string; beforeDay: string }): Promise<{ removed: number; freeBytes: number }> {
+    if (!DAY.test(input.day) || !DAY.test(input.beforeDay)) throw new Error(`日期格式不对: ${input.day} ${input.beforeDay}`);
+    this.checkBackupRoot("清理");
+    const root = this.backupRoot;
+    const script = [
+      "set -euo pipefail",
+      "export LC_ALL=C",
+      `mkdir -p ${root}`,
+      "removed=0",
+      `for d in ${root}/*/daily; do`,
+      '  [ -d "$d" ] || continue',
+      // 只认定时备份自己的文件名(日期.sql.gz、日期.tar),按名称排序就是从旧到新
+      "  files=$(ls -1 \"$d\" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}\\.(sql\\.gz|tar)$' | sort || true)",
+      '  newest=$(printf "%s\\n" "$files" | tail -n 1)',
+      "  for f in $files; do",
+      `    if [ "$f" != "$newest" ] && [[ "\${f:0:10}" < "${input.beforeDay}" ]]; then rm -f -- "$d/$f"; removed=$((removed + 1)); fi`,
+      "  done",
+      "  for f in $(ls -1 \"$d\" | grep -E '\\.tmp$' || true); do",
+      `    [ "\${f:0:10}" = "${input.day}" ] || rm -f -- "$d/$f"`,
+      "  done",
+      "done",
+      `echo "${DAILY_MARK} removed=$removed free_kb=$(df -Pk ${root} | awk 'NR==2 {print $4}')"`,
+    ].join("\n");
+    const run = await this.runOnce(
+      {
+        name: this.nextScheduleName(`${BACKUP_SCHEDULE_PREFIX}daily-`),
+        cronExpression: NEVER,
+        command: "ferry-daily-backup",
+        script,
+        shellType: "bash",
+        scheduleType: "dokploy-server",
+        enabled: false,
+      },
+      { logsOnSuccess: true },
+    );
+    const result = new RegExp(`${DAILY_MARK} removed=(\\d+) free_kb=(\\d+)`).exec(run.logs);
+    if (run.status !== "done" || !result) {
+      console.error(`定时备份前清理旧备份、检查剩余空间失败:\n${run.logs}`);
+      throw new Error("清理旧的定时备份、检查剩余空间失败");
+    }
+    return { removed: Number(result[1]), freeBytes: Number(result[2]) * 1024 };
+  }
+
+  /** 每天的定时备份:和迁移前备份一样在服务器上 pg_dump,存到 <数据库服务名>/daily/<日期>.sql.gz;这天已经有了就跳过 */
+  async dailyBackupDatabase(databaseId: string, day: string): Promise<void> {
+    if (!DAY.test(day)) throw new Error(`日期格式不对: ${day}`);
+    const db = await this.postgres(databaseId);
+    for (const value of [db.appName, db.databaseUser, db.databaseName]) {
+      if (!SAFE_NAME.test(value)) throw new Error(`数据库名称含有不支持的字符,无法备份: ${databaseId}`);
+    }
+    const dir = `${this.backupRoot}/${db.appName}/daily`;
+    const file = `${dir}/${day}.sql.gz`;
+    const script = [
+      "set -euo pipefail",
+      `if [ -s ${file} ]; then echo "这天已经备份过: ${file}"; exit 0; fi`,
+      `mkdir -p ${dir}`,
+      `trap 'rm -f ${file}.tmp' ERR`,
+      `cid=$(docker ps -q -f name=^${db.appName}\\. | head -n1)`,
+      'if [ -z "$cid" ]; then echo "找不到数据库容器"; exit 1; fi',
+      `docker exec "$cid" pg_dump -U ${db.databaseUser} -d ${db.databaseName} | gzip > ${file}.tmp`,
+      `mv ${file}.tmp ${file}`,
+      `echo "备份完成: ${file}"`,
+    ].join("\n");
+    const run = await this.runOnce({
+      name: this.nextScheduleName(`${BACKUP_SCHEDULE_PREFIX}daily-`),
+      cronExpression: NEVER,
+      command: "ferry-daily-backup",
+      script,
+      shellType: "bash",
+      scheduleType: "dokploy-server",
+      enabled: false,
+    });
+    if (run.status !== "done") {
+      console.error(`数据库 ${db.appName} 定时备份失败:\n${run.logs}`);
+      throw new Error(`数据库 ${db.appName} 定时备份失败`);
+    }
+  }
+
+  /**
+   * 每天备份 Ferry 自己:按 Ferry 容器的 docker compose 项目找到它的数据库容器,pg_dump 到 _ferry-db/daily/<日期>.sql.gz;
+   * 代码包在 Ferry 容器里打包到 _ferry-archives/daily/<日期>.tar(代码包本身是压缩过的,不再压缩)。这天已经有了就跳过
+   */
+  async dailyBackupSelf(input: { day: string; container: string; archiveDir: string }): Promise<void> {
+    const { day, container, archiveDir } = input;
+    if (!DAY.test(day)) throw new Error(`日期格式不对: ${day}`);
+    if (!SAFE_NAME.test(container)) throw new Error(`Ferry 的容器名不合法: ${container}`);
+    if (!/^\/[a-zA-Z0-9._/-]+$/.test(archiveDir) || archiveDir.split("/").includes("..")) {
+      throw new Error(`代码包目录不合法: ${archiveDir}`);
+    }
+    const dbFile = `${this.backupRoot}/_ferry-db/daily/${day}.sql.gz`;
+    const archiveFile = `${this.backupRoot}/_ferry-archives/daily/${day}.tar`;
+    const script = [
+      "set -euo pipefail",
+      `project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' ${container} 2>/dev/null || true)`,
+      `if [ -z "$project" ]; then echo "找不到 Ferry 的容器 ${container},或者它不是用 docker compose 启动的"; exit 1; fi`,
+      'case "$project" in *[!a-zA-Z0-9_.-]*) echo "docker compose 项目名不支持: $project"; exit 1;; esac',
+      'pg=$(docker ps -q -f "label=com.docker.compose.project=$project" -f label=com.docker.compose.service=postgres | head -n1)',
+      'if [ -z "$pg" ]; then echo "找不到 Ferry 的数据库容器(docker compose 项目 $project 里的 postgres)"; exit 1; fi',
+      `mkdir -p ${this.backupRoot}/_ferry-db/daily ${this.backupRoot}/_ferry-archives/daily`,
+      `trap 'rm -f ${dbFile}.tmp ${archiveFile}.tmp' ERR`,
+      `if [ ! -s ${dbFile} ]; then`,
+      `  docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > ${dbFile}.tmp`,
+      `  mv ${dbFile}.tmp ${dbFile}`,
+      `  echo "备份完成: ${dbFile}"`,
+      "fi",
+      `if [ ! -s ${archiveFile} ]; then`,
+      `  docker exec ${container} tar cf - -C ${archiveDir} . > ${archiveFile}.tmp`,
+      `  mv ${archiveFile}.tmp ${archiveFile}`,
+      `  echo "备份完成: ${archiveFile}"`,
+      "fi",
+    ].join("\n");
+    const run = await this.runOnce({
+      name: this.nextScheduleName(`${BACKUP_SCHEDULE_PREFIX}daily-`),
+      cronExpression: NEVER,
+      command: "ferry-daily-backup",
+      script,
+      shellType: "bash",
+      scheduleType: "dokploy-server",
+      enabled: false,
+    });
+    if (run.status !== "done") {
+      console.error(`Ferry 自己的数据库和代码包定时备份失败:\n${run.logs}`);
+      throw new Error("Ferry 自己的数据库和代码包定时备份失败");
+    }
+  }
+
   async getLogs(appId: string, lines: number): Promise<string> {
     return this.client.query<string>("application.readLogs", { applicationId: appId, tail: lines });
   }
@@ -736,14 +872,7 @@ export class DokployPlatform implements DeployPlatform {
     if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(db.appName) || db.appName.includes("..")) {
       throw new Error(`数据库名称含有不支持的字符,无法删除: ${databaseId}`);
     }
-    const rootSegments = this.backupRoot.split("/").filter(Boolean);
-    if (
-      !/^\/[a-zA-Z0-9._/-]+$/.test(this.backupRoot) ||
-      rootSegments.length < 2 ||
-      rootSegments.some((segment) => segment === "." || segment === "..")
-    ) {
-      throw new Error(`备份目录不安全,拒绝删除: ${this.backupRoot}`);
-    }
+    this.checkBackupRoot("删除");
     await this.client.mutate("postgres.stop", { postgresId: databaseId });
 
     const backups = `${this.backupRoot}/${db.appName}`;
@@ -1026,6 +1155,18 @@ export class DokployPlatform implements DeployPlatform {
     return this.client.query<DokployServiceTask[]>("docker.getServiceContainersByAppName", { appName });
   }
 
+  /** 备份目录要拼进带 rm 的脚本:必须是绝对路径、至少两级、不含 . 和 .. */
+  private checkBackupRoot(action: string): void {
+    const segments = this.backupRoot.split("/").filter(Boolean);
+    if (
+      !/^\/[a-zA-Z0-9._/-]+$/.test(this.backupRoot) ||
+      segments.length < 2 ||
+      segments.some((segment) => segment === "." || segment === "..")
+    ) {
+      throw new Error(`备份目录不安全,拒绝${action}: ${this.backupRoot}`);
+    }
+  }
+
   private postgres(postgresId: string): Promise<DokployPostgres> {
     return this.client.query<DokployPostgres>("postgres.one", { postgresId });
   }
@@ -1151,7 +1292,7 @@ function timeout(reason: string): CommandResult {
   return { ok: false, reason: "platform", logs: `部署平台:${reason},已等待超过上限` };
 }
 
-const EPHEMERAL_SERVER_SCHEDULE_NAME = /^(?:ferry-backup-(?:(?:delete|net)-)?|ferry-command-logs-)(\d{10,})(?:-\d+)?$/;
+const EPHEMERAL_SERVER_SCHEDULE_NAME = /^(?:ferry-backup-(?:(?:delete|net|daily)-)?|ferry-command-logs-)(\d{10,})(?:-\d+)?$/;
 
 function isFerryServerSchedule(item: DokploySchedule): boolean {
   if (item.enabled === true) return false;

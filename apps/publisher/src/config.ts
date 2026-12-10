@@ -66,6 +66,10 @@ const envSchema = z.object({
   ARCHIVE_GRACE_HOURS: z.coerce.number().default(24),
   /** 每个数据库在服务器上保留最近几份迁移前备份 */
   BACKUP_KEEP: z.coerce.number().int().min(1).default(5),
+  /** 每天的定时备份保留几天(任务 2.16);更早的清掉,但每个应用至少留最新一份 */
+  DAILY_BACKUP_KEEP_DAYS: z.coerce.number().int().min(1).default(14),
+  /** 备份目录所在磁盘的剩余空间低于这个数(GB)时,定时备份跳过这一轮并告警 */
+  BACKUP_MIN_FREE_GB: z.coerce.number().min(0).default(5),
   /** 上传地址的有效期 */
   UPLOAD_TTL_MINUTES: z.coerce.number().int().default(15),
   MAX_APPS_PER_USER: z.coerce.number().int().default(5),
