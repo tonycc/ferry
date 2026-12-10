@@ -24,6 +24,10 @@ export interface AuthConfig {
   sessionTtlMs: number;
   /** 令牌最近使用时间多久更新一次,避免每个请求都写库 */
   tokenTouchIntervalMs: number;
+  /** MCP 浏览器授权:授权码、访问令牌、刷新令牌的有效期。刷新令牌每用一次换新的,有效期重新算 */
+  oauthCodeTtlMs: number;
+  oauthAccessTtlMs: number;
+  oauthRefreshTtlMs: number;
   now: () => Date;
 }
 
@@ -33,11 +37,38 @@ export const DEFAULT_AUTH_CONFIG: AuthConfig = {
   changeTicketTtlMs: 10 * 60_000,
   sessionTtlMs: 7 * 24 * 3600_000,
   tokenTouchIntervalMs: 5 * 60_000,
+  oauthCodeTtlMs: 60_000,
+  oauthAccessTtlMs: 3600_000,
+  oauthRefreshTtlMs: 30 * 24 * 3600_000,
   now: () => new Date(),
 };
 
 /** 个人令牌的前缀,方便密钥扫描工具认出来 */
 export const TOKEN_PREFIX = "fry_";
+/** MCP 浏览器授权的访问令牌、刷新令牌的前缀 */
+export const OAUTH_ACCESS_PREFIX = "fra_";
+export const OAUTH_REFRESH_PREFIX = "frr_";
+
+/** 授权码里记下的授权请求 */
+export interface OAuthCodeRequest {
+  userId: string;
+  clientId: string;
+  clientName: string;
+  redirectUri: string;
+  redirectUriGiven: boolean;
+  codeChallenge: string;
+}
+
+/** 换到的令牌,原样交给 agent */
+export interface OAuthTokens {
+  accessToken: string;
+  refreshToken: string;
+  /** 访问令牌还有多少秒过期 */
+  expiresIn: number;
+}
+
+/** 换令牌失败的原因,对应 OAuth 的 invalid_grant */
+export class OAuthGrantError extends Error {}
 
 export interface TokenView {
   id: string;
@@ -492,9 +523,10 @@ export class AuthService {
     await this.store.deleteSession(hashToken(sessionToken));
   }
 
-  /** 清理已过期的浏览器登录会话(后台定时调用) */
+  /** 清理已过期的浏览器登录会话、OAuth 授权码和令牌(后台定时调用) */
   async pruneExpiredSessions(): Promise<number> {
-    return this.store.deleteExpiredSessions(this.config.now());
+    const now = this.config.now();
+    return (await this.store.deleteExpiredSessions(now)) + (await this.store.deleteExpiredOAuth(now));
   }
 
   /** 生成个人令牌,明文只返回这一次 */
@@ -527,10 +559,19 @@ export class AuthService {
     await this.audit.record(userId, "token.revoke", undefined, { tokenId: token.id, label: token.label });
   }
 
-  /** 个人令牌对应的人;令牌无效、已作废或本人已离职时返回 undefined */
+  /**
+   * 个人令牌或浏览器授权的访问令牌对应的人;令牌无效、已过期、已作废或本人已离职时返回 undefined。
+   * 浏览器授权的令牌按它所属的那条授权(个人令牌页上的一行)判断作废,并更新那一行的最近使用时间
+   */
   async tokenUser(token: string): Promise<string | undefined> {
-    if (!token.startsWith(TOKEN_PREFIX)) return undefined;
-    const record = await this.store.getTokenByHash(hashToken(token));
+    let record: PersonalToken | undefined;
+    if (token.startsWith(TOKEN_PREFIX)) {
+      record = await this.store.getTokenByHash(hashToken(token));
+    } else if (token.startsWith(OAUTH_ACCESS_PREFIX)) {
+      const access = await this.store.getOAuthToken(hashToken(token));
+      if (!access || access.kind !== "access" || access.expiresAt <= this.config.now()) return undefined;
+      record = await this.store.getToken(access.grantId);
+    }
     if (!record || record.revokedAt) return undefined;
     if (!(await this.directory.isActive(record.userId))) return undefined;
     const now = this.config.now();
@@ -539,6 +580,90 @@ export class AuthService {
       await this.store.saveToken(record);
     }
     return record.userId;
+  }
+
+  // ---- MCP 浏览器授权(OAuth) ----
+
+  /** 员工点“允许”后签发授权码(只能用一次,很快过期),返回明文 */
+  async createOAuthCode(request: OAuthCodeRequest): Promise<string> {
+    const code = randomBytes(32).toString("base64url");
+    const now = this.config.now();
+    await this.store.saveOAuthCode({
+      ...request,
+      codeHash: hashToken(code),
+      createdAt: now,
+      expiresAt: new Date(now.getTime() + this.config.oauthCodeTtlMs),
+    });
+    return code;
+  }
+
+  /** 取出授权码(取出即作废);无效或过期时返回 undefined。客户端、回调地址、PKCE 由调用方核对 */
+  async takeOAuthCode(code: string): Promise<OAuthCodeRequest | undefined> {
+    const record = await this.store.takeOAuthCode(hashToken(code));
+    if (!record || record.expiresAt <= this.config.now()) return undefined;
+    const { codeHash: _hash, createdAt: _created, expiresAt: _expires, ...request } = record;
+    return request;
+  }
+
+  /**
+   * 授权码核对通过后建一条授权(个人令牌页上的一行,名称 label),签发访问令牌和刷新令牌。
+   * 同一个人对同一个 agent(同名)以前的授权一并作废:换了电脑、清了缓存重新授权时,旧的不再留着
+   */
+  async grantOAuth(userId: string, clientId: string, label: string): Promise<OAuthTokens> {
+    const previous = (await this.store.listTokens(userId)).filter((t) => t.label === label && !t.revokedAt);
+    const grant: PersonalToken = {
+      id: randomUUID(),
+      // 授权本身没有可用的令牌明文:放一个谁也不知道的随机值,占住唯一约束
+      tokenHash: hashToken(`grant:${randomBytes(32).toString("base64url")}`),
+      userId,
+      label,
+      createdAt: this.config.now(),
+    };
+    await this.store.saveToken(grant);
+    await this.audit.record(userId, "token.create", undefined, { tokenId: grant.id, label, oauth: true });
+    for (const old of previous) await this.revokeToken(userId, old.id);
+    return this.issueOAuthTokens(grant.id, clientId);
+  }
+
+  /**
+   * 用刷新令牌换一对新令牌,旧的刷新令牌随即作废。已经用过的刷新令牌又被用(可能是泄露后被别人用了),
+   * 作废整条授权,本人要重新授权
+   */
+  async refreshOAuth(refreshToken: string, clientId: string | undefined): Promise<OAuthTokens> {
+    const invalid = () => new OAuthGrantError("刷新令牌无效或已过期,请重新授权");
+    if (!refreshToken.startsWith(OAUTH_REFRESH_PREFIX)) throw invalid();
+    const hash = hashToken(refreshToken);
+    const record = await this.store.getOAuthToken(hash);
+    const now = this.config.now();
+    if (!record || record.kind !== "refresh" || record.expiresAt <= now) throw invalid();
+    if (clientId !== undefined && clientId !== record.clientId) throw invalid();
+    const grant = await this.store.getToken(record.grantId);
+    if (!grant || grant.revokedAt || !(await this.directory.isActive(grant.userId))) throw invalid();
+    if (record.usedAt || !(await this.store.useRefreshToken(hash, now))) {
+      await this.revokeToken(grant.userId, grant.id);
+      throw new OAuthGrantError("刷新令牌已经用过,这条授权已作废,请重新授权");
+    }
+    return this.issueOAuthTokens(grant.id, record.clientId);
+  }
+
+  private async issueOAuthTokens(grantId: string, clientId: string): Promise<OAuthTokens> {
+    const now = this.config.now();
+    const accessToken = OAUTH_ACCESS_PREFIX + randomBytes(32).toString("base64url");
+    const refreshToken = OAUTH_REFRESH_PREFIX + randomBytes(32).toString("base64url");
+    const base = { grantId, clientId, createdAt: now };
+    await this.store.saveOAuthToken({
+      ...base,
+      tokenHash: hashToken(accessToken),
+      kind: "access",
+      expiresAt: new Date(now.getTime() + this.config.oauthAccessTtlMs),
+    });
+    await this.store.saveOAuthToken({
+      ...base,
+      tokenHash: hashToken(refreshToken),
+      kind: "refresh",
+      expiresAt: new Date(now.getTime() + this.config.oauthRefreshTtlMs),
+    });
+    return { accessToken, refreshToken, expiresIn: Math.floor(this.config.oauthAccessTtlMs / 1000) };
   }
 }
 

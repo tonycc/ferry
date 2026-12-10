@@ -14,7 +14,7 @@ import { storeCases, type StoreCase } from "../test/stores";
 import { Engine } from "../workflow/engine";
 import { SecretBox } from "../secrets";
 import { MemoryStore } from "../workflow/store";
-import { AuthService, TOKEN_PREFIX } from "./service";
+import { AuthService, OAUTH_ACCESS_PREFIX, OAUTH_REFRESH_PREFIX, OAuthGrantError, TOKEN_PREFIX } from "./service";
 import { MemoryAuthStore, type AuthStore } from "./store";
 
 function org(overrides: { aliceActive?: boolean } = {}): OrgSnapshot {
@@ -505,7 +505,7 @@ describe.each(storeCases("ferry_test_auth_shared"))("统一初始密码:$name", 
 });
 
 /** 起一个完整的服务,用 fastify 的 inject 发请求 */
-async function server(options: { devAuth?: boolean; adminIds?: string[]; shared?: boolean; oauthTrusted?: string[] } = {}) {
+async function server(options: { devAuth?: boolean; adminIds?: string[]; shared?: boolean; oauthTrusted?: string[]; now?: () => Date } = {}) {
   const directory = new MemoryDirectory();
   const orgStore = new MemoryOrgStore();
   await orgStore.update(() => org());
@@ -522,7 +522,7 @@ async function server(options: { devAuth?: boolean; adminIds?: string[]; shared?
   const auth = new AuthService(
     new MemoryAuthStore(),
     directory,
-    {},
+    options.now ? { now: options.now } : {},
     undefined,
     options.shared ? { box: SecretBox.random(), isAdmin: async (id) => fixed.has(id) || (await directory.isAdmin(id)) } : undefined,
   );
@@ -914,9 +914,10 @@ describe("MCP 的浏览器授权(OAuth)", () => {
       });
     const token = await exchange(verifier);
     expect(token.statusCode).toBe(200);
-    expect(token.json()).toMatchObject({ token_type: "Bearer", expires_in: 365 * 24 * 3600 });
+    expect(token.json()).toMatchObject({ token_type: "Bearer", expires_in: 3600 });
+    expect(token.json().refresh_token.startsWith(OAUTH_REFRESH_PREFIX)).toBe(true);
     const accessToken = token.json().access_token as string;
-    expect(accessToken.startsWith(TOKEN_PREFIX)).toBe(true);
+    expect(accessToken.startsWith(OAUTH_ACCESS_PREFIX)).toBe(true);
 
     // 授权码只能用一次
     expect((await exchange(verifier)).json()).toMatchObject({ error: "invalid_grant" });
@@ -1055,6 +1056,43 @@ describe("MCP 的浏览器授权(OAuth)", () => {
     expect(res.headers.location).toBe(`/login?next=${encodeURIComponent(`/oauth/authorize?${query}`)}`);
   });
 
+  it("用刷新令牌续期:访问令牌过期后换到新的,能继续调 MCP", async () => {
+    let now = new Date("2026-12-10T08:00:00Z");
+    const { app, login, ORIGIN } = await server({ now: () => now });
+    const clientId = (await register(app)).json().client_id as string;
+    const code = await approve(app, await login(), ORIGIN, clientId);
+    const token = (
+      await app.inject({
+        method: "POST",
+        url: "/oauth/token",
+        headers: { ...HOST, ...FORM },
+        payload: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: REDIRECT }).toString(),
+      })
+    ).json();
+    const call = (access: string) =>
+      app.inject({ method: "POST", url: "/mcp", headers: { ...MCP_HEADERS, authorization: `Bearer ${access}` }, payload: toolsList });
+
+    now = new Date(now.getTime() + 3600_000);
+    expect((await call(token.access_token)).statusCode).toBe(401);
+
+    const refresh = (refreshToken: string) =>
+      app.inject({
+        method: "POST",
+        url: "/oauth/token",
+        headers: { ...HOST, ...FORM },
+        payload: new URLSearchParams({ grant_type: "refresh_token", refresh_token: refreshToken, client_id: clientId }).toString(),
+      });
+    const renewed = await refresh(token.refresh_token);
+    expect(renewed.statusCode).toBe(200);
+    expect(renewed.json()).toMatchObject({ token_type: "Bearer", expires_in: 3600 });
+    expect(renewed.json().refresh_token).not.toBe(token.refresh_token);
+    expect((await call(renewed.json().access_token)).statusCode).toBe(200);
+
+    const reused = await refresh(token.refresh_token);
+    expect(reused.statusCode).toBe(400);
+    expect(reused.json()).toMatchObject({ error: "invalid_grant" });
+  });
+
   it("有正式地址时,元数据不用请求里伪造的 Host", async () => {
     const { app } = await server({ oauthTrusted: ["http://ferry.test", "http://agent.ferry.test"] });
     const agent = (await app.inject({ method: "GET", url: "/.well-known/oauth-authorization-server", headers: { host: "agent.ferry.test" } })).json();
@@ -1063,5 +1101,83 @@ describe("MCP 的浏览器授权(OAuth)", () => {
     expect(forged.token_endpoint).toBe("http://ferry.test/oauth/token");
     const mcp = await app.inject({ method: "POST", url: "/mcp", headers: { ...MCP_HEADERS, host: "evil.example" }, payload: toolsList });
     expect(mcp.headers["www-authenticate"]).toBe('Bearer resource_metadata="http://ferry.test/.well-known/oauth-protected-resource/mcp"');
+  });
+});
+
+describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌:$name", (c) => {
+  beforeAll(() => c.init());
+  beforeEach(() => c.reset());
+  afterAll(() => c.close());
+
+  const request = {
+    userId: "dingtalk:alice",
+    clientId: "fc_client",
+    clientName: "WorkBuddy",
+    redirectUri: "http://127.0.0.1:5000/oauth/callback",
+    redirectUriGiven: true,
+    codeChallenge: "challenge",
+  };
+
+  it("授权码只能取一次,过期后取不到", async () => {
+    const { auth, time } = setup(c.createAuth());
+    const code = await auth.createOAuthCode(request);
+    expect(await auth.takeOAuthCode(code)).toEqual(request);
+    expect(await auth.takeOAuthCode(code)).toBeUndefined();
+
+    const late = await auth.createOAuthCode(request);
+    time.advance(61_000);
+    expect(await auth.takeOAuthCode(late)).toBeUndefined();
+  });
+
+  it("访问令牌 1 小时后失效,用刷新令牌换一对新的;旧刷新令牌再用一次就作废整条授权", async () => {
+    const { auth, time } = setup(c.createAuth());
+    const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
+    expect(await auth.tokenUser(first.accessToken)).toBe("dingtalk:alice");
+    time.advance(3600_000);
+    expect(await auth.tokenUser(first.accessToken)).toBeUndefined();
+
+    const second = await auth.refreshOAuth(first.refreshToken, "fc_client");
+    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect((await auth.listTokens("dingtalk:alice")).filter((t) => !t.revoked)).toHaveLength(1);
+
+    // 已经换过的刷新令牌又被用:当作泄露,整条授权作废,新令牌也不能用了
+    await expect(auth.refreshOAuth(first.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
+    expect(await auth.tokenUser(second.accessToken)).toBeUndefined();
+    await expect(auth.refreshOAuth(second.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
+    expect((await auth.listTokens("dingtalk:alice"))[0]?.revoked).toBe(true);
+  });
+
+  it("刷新令牌 30 天不用就过期;客户端不一致、授权被作废、本人离职时都换不到", async () => {
+    const { auth, time, directory } = setup(c.createAuth());
+    const expired = await auth.grantOAuth("dingtalk:alice", "fc_client", "A(浏览器授权)");
+    time.advance(30 * 24 * 3600_000);
+    await expect(auth.refreshOAuth(expired.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
+
+    const other = await auth.grantOAuth("dingtalk:alice", "fc_client", "B(浏览器授权)");
+    await expect(auth.refreshOAuth(other.refreshToken, "fc_other")).rejects.toThrow(OAuthGrantError);
+
+    const revoked = await auth.grantOAuth("dingtalk:alice", "fc_client", "C(浏览器授权)");
+    const grant = (await auth.listTokens("dingtalk:alice")).find((t) => t.label === "C(浏览器授权)")!;
+    await auth.revokeToken("dingtalk:alice", grant.id);
+    expect(await auth.tokenUser(revoked.accessToken)).toBeUndefined();
+    await expect(auth.refreshOAuth(revoked.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
+
+    const leaving = await auth.grantOAuth("dingtalk:alice", "fc_client", "D(浏览器授权)");
+    directory.replace(org({ aliceActive: false }));
+    expect(await auth.tokenUser(leaving.accessToken)).toBeUndefined();
+    await expect(auth.refreshOAuth(leaving.refreshToken, "fc_client")).rejects.toThrow(OAuthGrantError);
+  });
+
+  it("同一个 agent 重新授权,以前的授权作废;定期清理过期的授权码和令牌", async () => {
+    const { auth, time } = setup(c.createAuth());
+    const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
+    const second = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
+    expect(await auth.tokenUser(first.accessToken)).toBeUndefined();
+    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+
+    await auth.createOAuthCode(request);
+    time.advance(31 * 24 * 3600_000);
+    // 两条授权各一对令牌,加一个授权码
+    expect(await auth.pruneExpiredSessions()).toBe(5);
   });
 });

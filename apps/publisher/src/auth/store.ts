@@ -42,6 +42,34 @@ export interface PersonalToken {
   revokedAt?: Date;
 }
 
+/**
+ * MCP 浏览器授权签发的访问令牌(access)或刷新令牌(refresh),只存哈希。
+ * grantId 是这次授权在个人令牌表里的那一行:作废它,挂在它下面的令牌全部失效
+ */
+export interface OAuthToken {
+  tokenHash: string;
+  grantId: string;
+  kind: "access" | "refresh";
+  clientId: string;
+  createdAt: Date;
+  expiresAt: Date;
+  /** 刷新令牌换过新令牌的时间 */
+  usedAt?: Date;
+}
+
+/** OAuth 授权码,只存哈希;取出即删除 */
+export interface OAuthCode {
+  codeHash: string;
+  userId: string;
+  clientId: string;
+  clientName: string;
+  redirectUri: string;
+  redirectUriGiven: boolean;
+  codeChallenge: string;
+  createdAt: Date;
+  expiresAt: Date;
+}
+
 export interface AuthStore {
   getPassword(userId: string): Promise<PasswordRecord | undefined>;
   savePassword(record: PasswordRecord): Promise<void>;
@@ -77,6 +105,17 @@ export interface AuthStore {
   getTokenByHash(tokenHash: string): Promise<PersonalToken | undefined>;
   /** 某人的全部令牌(含已作废的),按创建时间从新到旧 */
   listTokens(userId: string): Promise<PersonalToken[]>;
+  getToken(id: string): Promise<PersonalToken | undefined>;
+
+  saveOAuthCode(code: OAuthCode): Promise<void>;
+  /** 取出并删除授权码(两个请求同时来,只有一个拿得到);不存在时返回 undefined */
+  takeOAuthCode(codeHash: string): Promise<OAuthCode | undefined>;
+  saveOAuthToken(token: OAuthToken): Promise<void>;
+  getOAuthToken(tokenHash: string): Promise<OAuthToken | undefined>;
+  /** 把还没用过的刷新令牌标记为已用;已经用过(或不存在)时返回 false,两个请求同时刷新只有一个成功 */
+  useRefreshToken(tokenHash: string, at: Date): Promise<boolean>;
+  /** 清理已过期的授权码和 OAuth 令牌,返回清理条数 */
+  deleteExpiredOAuth(now: Date): Promise<number>;
 }
 
 /** 内存实现,重启即丢失,只用于本地开发和测试。读写都复制一份 */
@@ -84,6 +123,8 @@ export class MemoryAuthStore implements AuthStore {
   private readonly passwords = new Map<string, PasswordRecord>();
   private readonly sessions = new Map<string, Session>();
   private readonly tokens = new Map<string, PersonalToken>();
+  private readonly oauthCodes = new Map<string, OAuthCode>();
+  private readonly oauthTokens = new Map<string, OAuthToken>();
   private initial: InitialPasswordRecord | undefined;
 
   async getPassword(userId: string) {
@@ -168,6 +209,42 @@ export class MemoryAuthStore implements AuthStore {
       .filter((t) => t.userId === userId)
       .sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
       .map((t) => structuredClone(t));
+  }
+
+  async getToken(id: string) {
+    return copy(this.tokens.get(id));
+  }
+
+  async saveOAuthCode(code: OAuthCode) {
+    this.oauthCodes.set(code.codeHash, structuredClone(code));
+  }
+
+  async takeOAuthCode(codeHash: string) {
+    const code = this.oauthCodes.get(codeHash);
+    this.oauthCodes.delete(codeHash);
+    return code;
+  }
+
+  async saveOAuthToken(token: OAuthToken) {
+    this.oauthTokens.set(token.tokenHash, structuredClone(token));
+  }
+
+  async getOAuthToken(tokenHash: string) {
+    return copy(this.oauthTokens.get(tokenHash));
+  }
+
+  async useRefreshToken(tokenHash: string, at: Date) {
+    const token = this.oauthTokens.get(tokenHash);
+    if (!token || token.kind !== "refresh" || token.usedAt) return false;
+    token.usedAt = new Date(at);
+    return true;
+  }
+
+  async deleteExpiredOAuth(now: Date) {
+    let deleted = 0;
+    for (const [hash, code] of this.oauthCodes) if (code.expiresAt <= now && this.oauthCodes.delete(hash)) deleted++;
+    for (const [hash, token] of this.oauthTokens) if (token.expiresAt <= now && this.oauthTokens.delete(hash)) deleted++;
+    return deleted;
   }
 }
 
