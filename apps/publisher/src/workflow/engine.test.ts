@@ -6,6 +6,7 @@ import { Engine } from "./engine";
 import { storeCases, type StoreCase } from "../test/stores";
 import { appZip } from "../test/zip";
 import { SecretBox } from "../secrets";
+import { AccessLog } from "../access/log";
 
 const alice = { id: "alice", departments: ["finance"], isAdmin: false };
 const bob = { id: "bob", departments: ["finance"], isAdmin: false };
@@ -602,6 +603,33 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       await expect(service.disableApp(alice, "ledger")).rejects.toThrow("只有平台管理员");
       await expect(service.listAllApps(bob)).rejects.toThrow("只有平台管理员");
       expect(await service.listAllApps(admin)).toHaveLength(1);
+    });
+
+    it("全部应用列表带最近访问时间(含还没写库的);删除应用后丢掉它还没写库的访问记录", async () => {
+      const store = storeCase.create();
+      const adapters = createFakeAdapters();
+      let now = new Date("2026-12-10T02:00:00.000Z");
+      const access = new AccessLog(store, () => now);
+      const service = new PublisherService(store, new Engine(store, adapters, { maxFixAttempts: 3 }), adapters, {
+        appsDomain: "apps.test",
+        maxAppsPerUser: 2,
+        publicUrl: "http://ferry.test",
+        uploadTtlMs: 60_000,
+        access,
+      });
+      await service.prepareApp(alice, "ledger");
+      expect((await service.listAllApps(admin))[0]?.lastAccessedAt).toBeUndefined();
+      access.record("ledger", bob.id);
+      await access.flush();
+      now = new Date("2026-12-10T03:00:00.000Z");
+      access.record("ledger", bob.id);
+      expect((await service.listAllApps(admin))[0]?.lastAccessedAt).toBe("2026-12-10T03:00:00.000Z");
+
+      await service.disableApp(admin, "ledger");
+      await service.deleteApp(admin, "ledger");
+      await service.prepareApp(alice, "ledger");
+      await access.flush();
+      expect((await service.listAllApps(admin))[0]?.lastAccessedAt).toBeUndefined();
     });
   });
 

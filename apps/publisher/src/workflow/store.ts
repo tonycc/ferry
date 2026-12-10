@@ -1,4 +1,5 @@
 import type { Manifest, Visibility } from "@ferry/manifest";
+import type { AccessBatch, AccessStore } from "../access/log";
 import { isTerminal, type ReleaseState } from "./states";
 
 /**
@@ -119,7 +120,7 @@ export type StoreMutation =
   | { kind: "app"; appName: string; host?: string }
   | { kind: "release"; appName: string };
 
-export interface Store {
+export interface Store extends AccessStore {
   getApp(name: string): Promise<AppRecord | undefined>;
   getAppByHost(host: string): Promise<AppRecord | undefined>;
   listAppsByOwner(ownerId: string): Promise<AppRecord[]>;
@@ -154,7 +155,7 @@ export interface Store {
     toOwnerId: string,
     options: { expectedOwnerId: string; maxActiveByOwner: number },
   ): Promise<TransferAppResult>;
-  /** 删除应用和它的全部发布记录、上传凭据、密钥(管理员删除应用时);之后应用名可以被重新使用 */
+  /** 删除应用和它的全部发布记录、上传凭据、密钥、访问记录(管理员删除应用时);之后应用名可以被重新使用 */
   deleteApp(name: string): Promise<void>;
 
   getRelease(id: string): Promise<ReleaseRecord | undefined>;
@@ -216,6 +217,9 @@ export class MemoryStore implements Store {
   private releaseSeqs = new Map<string, number>();
   private uploads = new Map<string, UploadTicket>();
   private secrets = new Map<string, SecretRecord>();
+  /** 按天的访问记录,键为 应用\0日期\0用户 */
+  private accessDays = new Map<string, { appName: string; day: string }>();
+  private lastAccessed = new Map<string, Date>();
   private locks = new Map<string, Promise<void>>();
   private listeners = new Set<(mutation: StoreMutation) => void>();
 
@@ -384,6 +388,31 @@ export class MemoryStore implements Store {
     return result;
   }
 
+  async recordAccess(batch: AccessBatch) {
+    for (const { appName, day, userId } of batch.days) {
+      if (this.apps.has(appName)) this.accessDays.set(`${appName}\u0000${day}\u0000${userId}`, { appName, day });
+    }
+    for (const { appName, at } of batch.last) {
+      const stored = this.lastAccessed.get(appName);
+      if (this.apps.has(appName) && (!stored || stored < at)) this.lastAccessed.set(appName, new Date(at));
+    }
+  }
+
+  async lastAccess() {
+    return new Map([...this.lastAccessed].map(([name, at]) => [name, new Date(at)]));
+  }
+
+  async pruneAccessDays(beforeDay: string) {
+    let removed = 0;
+    for (const [key, entry] of this.accessDays) {
+      if (entry.day < beforeDay) {
+        this.accessDays.delete(key);
+        removed++;
+      }
+    }
+    return removed;
+  }
+
   async deleteApp(name: string) {
     const deletedHost = await this.withLock(`app:${name}`, async () => {
       for (const existing of this.releases.values()) {
@@ -401,6 +430,8 @@ export class MemoryStore implements Store {
       }
       for (const [key, upload] of this.uploads) if (upload.appName === name) this.uploads.delete(key);
       for (const [key, secret] of this.secrets) if (secret.appName === name) this.secrets.delete(key);
+      for (const [key, entry] of this.accessDays) if (entry.appName === name) this.accessDays.delete(key);
+      this.lastAccessed.delete(name);
       return existed ? host : undefined;
     });
     if (deletedHost !== undefined) {
