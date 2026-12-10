@@ -4,7 +4,7 @@
  *
  * Ferry 每小时调一次 tick:北京时间到了备份时间、这天还没备份完就备份一轮。这天已经备份过的跳过(重启后也一样),
  * 失败的下个小时重试。备份目录所在磁盘的剩余空间低于下限时整轮跳过,免得写满磁盘拖垮 Ferry 和所有应用。
- * 失败和空间不足都发告警(只在开始出问题和恢复时各发一次)。
+ * 失败和空间不足都发告警,按备份对象分开(一个应用一直失败,别的应用再失败也能收到),各自只在开始出问题和恢复时各发一次。
  */
 import type { DeployPlatform } from "../adapters/types";
 import type { Alerts } from "../alerts";
@@ -12,9 +12,15 @@ import { chinaTime, daysBefore } from "../time";
 
 /** 每天几点(北京时间)开始备份:凌晨用的人少 */
 export const DAILY_BACKUP_HOUR = 3;
-const BACKUP_JOB = "每天的定时备份";
-const DISK_JOB = "定时备份的磁盘空间检查";
 const SELF = "Ferry 自己的数据库和代码包";
+/** 告警按备份对象分开:同一个告警在恢复前只发一次,合在一起时一个对象一直失败会盖住别的 */
+const job = (target: string) => `定时备份(${target})`;
+const PREPARE_JOB = job("清理旧备份和检查空间");
+const DISK_JOB = job("磁盘空间检查");
+const LIST_JOB = job("读取应用列表");
+const appJob = (name: string) => job(`应用 ${name}`);
+const SELF_JOB = job(SELF);
+const RETRY = "(详见 Ferry 日志,下个小时重试)";
 
 export interface DailyBackupOptions {
   platform: Pick<DeployPlatform, "prepareDailyBackup" | "dailyBackupDatabase" | "dailyBackupSelf">;
@@ -65,9 +71,10 @@ export class DailyBackup {
       prepared = await platform.prepareDailyBackup({ day, beforeDay: daysBefore(day, this.options.keepDays) });
     } catch (err) {
       log.error(`定时备份前的清理失败: ${(err as Error).message}`);
-      await alerts.jobStatus(BACKUP_JOB, "清理旧备份、检查剩余空间失败(详见 Ferry 日志,下个小时重试)");
+      await alerts.jobStatus(PREPARE_JOB, `${(err as Error).message}${RETRY}`);
       return;
     }
+    await alerts.jobStatus(PREPARE_JOB);
     if (prepared.removed > 0) log.info(`清掉了 ${prepared.removed} 份超过 ${this.options.keepDays} 天的定时备份`);
     if (prepared.freeBytes < this.options.minFreeBytes) {
       await alerts.jobStatus(
@@ -79,38 +86,55 @@ export class DailyBackup {
     }
     await alerts.jobStatus(DISK_JOB);
 
-    let failed: string[] = [];
-    for (const app of await this.options.apps()) {
+    // 读不到应用列表时只备份 Ferry 自己
+    const apps = await this.listApps();
+    let ok = apps !== undefined;
+    const failed = new Map<string, string>();
+    for (const app of apps ?? []) {
       if (this.done.has(app.databaseId)) continue;
       try {
         await platform.dailyBackupDatabase(app.databaseId, day);
         this.done.add(app.databaseId);
+        await alerts.jobStatus(appJob(app.name));
       } catch (err) {
         log.error(`应用 ${app.name} 的数据库定时备份失败: ${(err as Error).message}`);
-        failed.push(app.name);
+        failed.set(app.name, (err as Error).message);
       }
     }
-    // 备份时被删除的应用不算失败
-    if (failed.length > 0) {
-      const remaining = new Set((await this.options.apps()).map((app) => app.name));
-      failed = failed.filter((name) => remaining.has(name));
+    if (failed.size > 0) {
+      // 备份时被删除的应用不算失败(再读一次应用列表;读不到时都算失败)
+      const remaining = await this.listApps();
+      for (const [name, message] of failed) {
+        if (remaining && !remaining.some((app) => app.name === name)) continue;
+        ok = false;
+        await alerts.jobStatus(appJob(name), `${message}${RETRY}`);
+      }
     }
     if (this.options.self && !this.done.has(SELF)) {
       try {
         await platform.dailyBackupSelf({ day, ...this.options.self });
         this.done.add(SELF);
+        await alerts.jobStatus(SELF_JOB);
       } catch (err) {
         log.error(`${SELF}定时备份失败: ${(err as Error).message}`);
-        failed.push(SELF);
+        ok = false;
+        await alerts.jobStatus(SELF_JOB, `${(err as Error).message}${RETRY}`);
       }
     }
+    this.complete = ok;
+  }
 
-    if (failed.length > 0) {
-      await alerts.jobStatus(BACKUP_JOB, `${failed.join("、")}备份失败(详见 Ferry 日志,下个小时重试)`);
-      return;
+  /** 要备份的应用;读不到时告警,返回 undefined */
+  private async listApps(): Promise<{ name: string; databaseId: string }[] | undefined> {
+    try {
+      const apps = await this.options.apps();
+      await this.options.alerts.jobStatus(LIST_JOB);
+      return apps;
+    } catch (err) {
+      this.options.log.error(`定时备份读取应用列表失败: ${(err as Error).message}`);
+      await this.options.alerts.jobStatus(LIST_JOB, `${(err as Error).message}${RETRY}`);
+      return undefined;
     }
-    this.complete = true;
-    await alerts.jobStatus(BACKUP_JOB);
   }
 }
 

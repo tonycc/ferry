@@ -652,9 +652,12 @@ export class DokployPlatform implements DeployPlatform {
     const file = `${dir}/${stamp}.sql.gz`;
     const script = [
       "set -euo pipefail",
+      // 备份里有员工的个人数据:只有 root 能读
+      "umask 077",
       `mkdir -p ${dir}`,
       `trap 'rm -f ${file}.tmp' ERR`,
-      `cid=$(docker ps -q -f name=^${db.appName}\\. | head -n1)`,
+      // 加引号:不加时 bash 会去掉反斜杠,点就匹配任意字符,会选中名字以它开头的别的容器
+      `cid=$(docker ps -q -f 'name=^${db.appName}\\.' | head -n1)`,
       'if [ -z "$cid" ]; then echo "找不到数据库容器"; exit 1; fi',
       `docker exec "$cid" pg_dump -U ${db.databaseUser} -d ${db.databaseName} | gzip > ${file}.tmp`,
       `mv ${file}.tmp ${file}`,
@@ -743,12 +746,15 @@ export class DokployPlatform implements DeployPlatform {
       // 备份里有员工的个人数据:只有 root 能读
       "umask 077",
       `if [ -s ${file} ]; then echo "这天已经备份过: ${file}"; exit 0; fi`,
-      `mkdir -p ${dir}`,
-      `trap 'rm -f ${file}.tmp' ERR`,
-      `cid=$(docker ps -q -f name=^${db.appName}\\. | head -n1)`,
+      // 先找容器再建目录:应用正在被删除时不留下空目录
+      `cid=$(docker ps -q -f 'name=^${db.appName}\\.' | head -n1)`,
       'if [ -z "$cid" ]; then echo "找不到数据库容器"; exit 1; fi',
-      `docker exec "$cid" pg_dump -U ${db.databaseUser} -d ${db.databaseName} | gzip > ${file}.tmp`,
-      `mv ${file}.tmp ${file}`,
+      `mkdir -p ${dir}`,
+      // 临时文件带进程号:Ferry 重启或等结果超时后,上一次可能还在服务器上跑,两边不能写同一个文件
+      `tmp=${file}.$$.tmp`,
+      `trap 'rm -f "$tmp"' ERR`,
+      `docker exec "$cid" pg_dump -U ${db.databaseUser} -d ${db.databaseName} | gzip > "$tmp"`,
+      `mv "$tmp" ${file}`,
       `echo "备份完成: ${file}"`,
     ].join("\n");
     const run = await this.runOnce({
@@ -789,15 +795,23 @@ export class DokployPlatform implements DeployPlatform {
       'pg=$(docker ps -q -f "label=com.docker.compose.project=$project" -f label=com.docker.compose.service=postgres | head -n1)',
       'if [ -z "$pg" ]; then echo "找不到 Ferry 的数据库容器(docker compose 项目 $project 里的 postgres)"; exit 1; fi',
       `mkdir -p ${this.backupRoot}/_ferry-db/daily ${this.backupRoot}/_ferry-archives/daily`,
-      `trap 'rm -f ${dbFile}.tmp ${archiveFile}.tmp' ERR`,
+      // 临时文件带进程号,见 dailyBackupDatabase
+      `dbtmp=${dbFile}.$$.tmp`,
+      `archivetmp=${archiveFile}.$$.tmp`,
+      `trap 'rm -f "$dbtmp" "$archivetmp"' ERR`,
       `if [ ! -s ${dbFile} ]; then`,
-      `  docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > ${dbFile}.tmp`,
-      `  mv ${dbFile}.tmp ${dbFile}`,
+      `  docker exec "$pg" sh -c 'pg_dump -U "$POSTGRES_USER" -d "$POSTGRES_DB"' | gzip > "$dbtmp"`,
+      `  mv "$dbtmp" ${dbFile}`,
       `  echo "备份完成: ${dbFile}"`,
       "fi",
       `if [ ! -s ${archiveFile} ]; then`,
-      `  docker exec ${container} tar cf - -C ${archiveDir} . > ${archiveFile}.tmp`,
-      `  mv ${archiveFile}.tmp ${archiveFile}`,
+      "  code=0",
+      `  docker exec ${container} tar cf - -C ${archiveDir} . > "$archivetmp" || code=$?`,
+      // tar 退出码 1:打包时有代码包正在写入或被删掉,其余的照常打进去了,不算失败。
+      // 打出来的包至少有 10 KB,空文件说明 docker exec 本身没执行成功
+      '  if [ "$code" -gt 1 ] || [ ! -s "$archivetmp" ]; then rm -f "$archivetmp"; echo "打包代码包失败(退出码 $code)"; exit 1; fi',
+      '  if [ "$code" -eq 1 ]; then echo "打包时有代码包正在写入或被删掉,其余的已打包"; fi',
+      `  mv "$archivetmp" ${archiveFile}`,
       `  echo "备份完成: ${archiveFile}"`,
       "fi",
     ].join("\n");

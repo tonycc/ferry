@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -24,7 +24,12 @@ case "$1 $2" in
   "inspect -f") [ -e "$FAKE_STATE/no-ferry" ] && exit 1; echo ferry-platform ;;
   "exec dbcid") [ -e "$FAKE_STATE/dump-fails" ] && { echo "pg_dump: connection failed" >&2; exit 1; }; echo "-- ledger dump" ;;
   "exec pgcid") echo "-- ferry dump" ;;
-  "exec ferryc0ntainer") printf 'TAR' ;;
+  "exec ferryc0ntainer")
+    [ -e "$FAKE_STATE/tar-fails" ] && { echo "tar: /data/archives: Cannot open" >&2; exit 2; }
+    printf 'TAR'
+    # GNU tar:打包时文件被改动或删掉,照样打包,退出码 1
+    [ -e "$FAKE_STATE/tar-changed" ] && { echo "tar: ./a.zip: file changed as we read it" >&2; exit 1; }
+    exit 0 ;;
   *) echo "unexpected docker $*" >&2; exit 2 ;;
 esac
 `;
@@ -129,6 +134,8 @@ describe("每天的定时备份(在本机用 bash 跑生成的脚本)", () => {
     expect(gunzipSync(readFileSync(file)).toString()).toBe("-- ledger dump\n");
     expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(scripts[0]).toContain("pg_dump -U app -d app");
+    // 容器名的过滤条件加了引号,反斜杠留给 docker:点只匹配点
+    expect(scripts[0]).toContain("docker ps -q -f 'name=^ledger-db-x1\\.'");
     expect(scripts[0]).not.toContain("pw");
 
     await platform.dailyBackupDatabase("pg1", "2026-12-11");
@@ -136,13 +143,25 @@ describe("每天的定时备份(在本机用 bash 跑生成的脚本)", () => {
     expect(files(join(root, "ledger-db-x1"))).toEqual(["daily"]);
   });
 
+  it("备份应用的数据库:上一次还在服务器上跑时,两边各写各的临时文件", async () => {
+    const running = join(root, "ledger-db-x1", "daily", "2026-12-11.sql.gz.4242.tmp");
+    touch(running, "still writing");
+    await platform.dailyBackupDatabase("pg1", "2026-12-11");
+    expect(readFileSync(running, "utf8")).toBe("still writing");
+    expect(gunzipSync(readFileSync(join(root, "ledger-db-x1", "daily", "2026-12-11.sql.gz"))).toString()).toBe("-- ledger dump\n");
+  });
+
   it("备份应用的数据库:pg_dump 失败或找不到容器时抛错,不留下文件", async () => {
+    writeFileSync(join(state, "no-db"), "");
+    await expect(quietly(() => platform.dailyBackupDatabase("pg1", "2026-12-11"))).rejects.toThrow("定时备份失败");
+    // 找不到容器(比如应用正在被删除)时连目录都不建
+    expect(existsSync(join(root, "ledger-db-x1"))).toBe(false);
+    rmSync(join(state, "no-db"));
+
     writeFileSync(join(state, "dump-fails"), "");
     await expect(quietly(() => platform.dailyBackupDatabase("pg1", "2026-12-11"))).rejects.toThrow("定时备份失败");
     expect(files(join(root, "ledger-db-x1", "daily"))).toEqual([]);
 
-    writeFileSync(join(state, "no-db"), "");
-    await expect(quietly(() => platform.dailyBackupDatabase("pg1", "2026-12-11"))).rejects.toThrow("定时备份失败");
     await expect(platform.dailyBackupDatabase("pg1", "2026-12-11; rm -rf /")).rejects.toThrow("日期格式不对");
   });
 
@@ -156,6 +175,20 @@ describe("每天的定时备份(在本机用 bash 跑生成的脚本)", () => {
 
     await platform.dailyBackupSelf({ day: "2026-12-11", container: "ferryc0ntainer", archiveDir: "/data/archives" });
     expect(dockerCalls().filter((c) => c.startsWith("exec"))).toHaveLength(2);
+  });
+
+  it("备份 Ferry 自己:打包时有代码包正在写入(tar 退出码 1)照常保存,真正打包失败时抛错", async () => {
+    writeFileSync(join(state, "tar-changed"), "");
+    await platform.dailyBackupSelf({ day: "2026-12-11", container: "ferryc0ntainer", archiveDir: "/data/archives" });
+    expect(readFileSync(join(root, "_ferry-archives", "daily", "2026-12-11.tar"), "utf8")).toBe("TAR");
+
+    writeFileSync(join(state, "tar-fails"), "");
+    await expect(quietly(() => platform.dailyBackupSelf({ day: "2026-12-12", container: "ferryc0ntainer", archiveDir: "/data/archives" }))).rejects.toThrow(
+      "定时备份失败",
+    );
+    // 数据库那份已经存好,代码包没有留下半截文件,下次只重做代码包
+    expect(files(join(root, "_ferry-db", "daily"))).toEqual(["2026-12-11.sql.gz", "2026-12-12.sql.gz"]);
+    expect(files(join(root, "_ferry-archives", "daily"))).toEqual(["2026-12-11.tar"]);
   });
 
   it("备份 Ferry 自己:找不到 Ferry 的容器或数据库容器时抛错;参数不安全时不执行", async () => {

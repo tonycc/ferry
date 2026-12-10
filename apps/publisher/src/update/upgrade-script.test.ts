@@ -213,6 +213,20 @@ describe("deploy/upgrade.sh 安全升级脚本", () => {
     expect(left).toEqual(expect.arrayContaining([...old.slice(1), "ferry-2026-10-01.sql.gz", "notes.txt"]));
   });
 
+  it("这次的备份一定留下:即使目录里有文件名比它还晚的备份(时钟快过、从别处拷来)", () => {
+    const env = setupMockEnv({ healthyFor: ["ghcr.io/tonycc/ferry:v2026.12.07.1"] });
+    const old = seedBackups(env.deployDir, 2);
+    const future = "ferry-20991231-000000.sql.gz";
+    writeFileSync(join(env.deployDir, "backups", future), "old");
+
+    const res = env.run(["v2026.12.07.1"], { UPGRADE_BACKUP_KEEP: "1" });
+    expect(res.status, res.stderr).toBe(0);
+    const left = readdirSync(join(env.deployDir, "backups")).filter((f) => /^ferry-\d{8}-\d{6}\.sql\.gz$/.test(f));
+    expect(left).toHaveLength(1);
+    expect([...old, future]).not.toContain(left[0]);
+    expect(readFileSync(join(env.deployDir, "backups", left[0]!), "utf8")).not.toBe("old");
+  });
+
   it("升级前备份失败时中止升级,旧的备份一份不删", () => {
     const env = setupMockEnv({ healthyFor: ["ghcr.io/tonycc/ferry:v2026.12.07.1"], dumpFails: true });
     const old = seedBackups(env.deployDir, 10);

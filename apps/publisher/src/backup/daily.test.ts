@@ -12,6 +12,7 @@ const GB = 1024 ** 3;
 function setup(options: { self?: boolean } = {}) {
   const platform = new FakePlatform();
   let now = new Date("2026-12-10T18:30:00Z"); // 北京时间 12 月 11 日 02:30
+  let listFails = false;
   let apps = [
     { name: "ledger", databaseId: "pg-ledger" },
     { name: "crm", databaseId: "pg-crm" },
@@ -20,7 +21,10 @@ function setup(options: { self?: boolean } = {}) {
   const logs: string[] = [];
   const backup = new DailyBackup({
     platform,
-    apps: async () => apps,
+    apps: async () => {
+      if (listFails) throw new Error("连不上 Ferry 的数据库");
+      return apps;
+    },
     self: options.self ? { container: "ferryc0ntainer", archiveDir: "/data/archives" } : undefined,
     alerts: new Alerts({ notify: async () => {} }, ["admin"], { log: (m) => alerts.push(m) }),
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
@@ -35,6 +39,7 @@ function setup(options: { self?: boolean } = {}) {
     logs,
     at: (iso: string) => (now = new Date(iso)),
     setApps: (next: typeof apps) => (apps = next),
+    failList: (fails: boolean) => (listFails = fails),
     backedUp: () => platform.calls.filter((c) => c.startsWith("dailyBackup:")),
   };
 }
@@ -78,27 +83,59 @@ describe("每天的定时备份", () => {
     expect(backedUp()).toHaveLength(2);
   });
 
-  it("有备份失败时告警一次,下个小时只重试失败的;都成功后告诉一声已恢复", async () => {
+  it("有备份失败时每个对象告警一次,下个小时只重试失败的;成功后告诉一声已恢复", async () => {
     const { platform, backup, at, backedUp, alerts, logs } = setup({ self: true });
     platform.failDailyBackup.add("pg-crm");
     platform.failDailyBackup.add("ferry");
     at("2026-12-10T19:05:00Z");
     await backup.tick();
-    expect(alerts).toEqual(["[告警] 每天的定时备份失败:crm、Ferry 自己的数据库和代码包备份失败(详见 Ferry 日志,下个小时重试)"]);
+    expect(alerts).toEqual([
+      "[告警] 定时备份(应用 crm)失败:pg-crm 定时备份失败(详见 Ferry 日志,下个小时重试)",
+      "[告警] 定时备份(Ferry 自己的数据库和代码包)失败:ferry 定时备份失败(详见 Ferry 日志,下个小时重试)",
+    ]);
     expect(logs.some((m) => m.includes("应用 crm 的数据库定时备份失败"))).toBe(true);
 
     at("2026-12-10T20:05:00Z");
     await backup.tick();
-    expect(alerts).toHaveLength(1);
+    expect(alerts).toHaveLength(2);
     expect(backedUp().filter((c) => c === "dailyBackup:pg-ledger")).toHaveLength(1);
     expect(backedUp().filter((c) => c === "dailyBackup:pg-crm")).toHaveLength(2);
 
     platform.failDailyBackup.clear();
     at("2026-12-10T21:05:00Z");
     await backup.tick();
-    expect(alerts.at(-1)).toBe("[告警] 每天的定时备份已恢复正常");
+    expect(alerts.slice(2)).toEqual(["[告警] 定时备份(应用 crm)已恢复正常", "[告警] 定时备份(Ferry 自己的数据库和代码包)已恢复正常"]);
     expect(platform.dailyBackups.get("pg-crm")).toEqual(["2026-12-11"]);
     expect(platform.dailyBackups.get("ferry")).toEqual(["2026-12-11"]);
+  });
+
+  it("一个对象一直失败时,别的应用再失败也能收到告警", async () => {
+    const { platform, backup, at, alerts } = setup({ self: true });
+    platform.failDailyBackup.add("ferry");
+    at("2026-12-10T19:05:00Z");
+    await backup.tick();
+    expect(alerts).toHaveLength(1);
+
+    // 第二天 Ferry 自己的备份还是失败,ledger 也开始失败
+    platform.failDailyBackup.add("pg-ledger");
+    at("2026-12-11T19:05:00Z");
+    await backup.tick();
+    expect(alerts.slice(1)).toEqual(["[告警] 定时备份(应用 ledger)失败:pg-ledger 定时备份失败(详见 Ferry 日志,下个小时重试)"]);
+  });
+
+  it("读不到应用列表时告警,照常备份 Ferry 自己;读到后再备份应用", async () => {
+    const { backup, at, backedUp, alerts, failList } = setup({ self: true });
+    failList(true);
+    at("2026-12-10T19:05:00Z");
+    await backup.tick();
+    expect(backedUp()).toEqual(["dailyBackup:ferry"]);
+    expect(alerts).toEqual(["[告警] 定时备份(读取应用列表)失败:连不上 Ferry 的数据库(详见 Ferry 日志,下个小时重试)"]);
+
+    failList(false);
+    at("2026-12-10T20:05:00Z");
+    await backup.tick();
+    expect(backedUp()).toEqual(["dailyBackup:ferry", "dailyBackup:pg-ledger", "dailyBackup:pg-crm"]);
+    expect(alerts.at(-1)).toBe("[告警] 定时备份(读取应用列表)已恢复正常");
   });
 
   it("备份时被删除的应用不算失败", async () => {
@@ -121,14 +158,14 @@ describe("每天的定时备份", () => {
     await backup.tick();
     expect(backedUp()).toEqual([]);
     expect(alerts).toEqual([
-      "[告警] 定时备份的磁盘空间检查失败:备份目录所在磁盘只剩 2.0 GB,低于下限 5.0 GB,这一轮不备份(下个小时再查)。请清理磁盘,或调整 BACKUP_MIN_FREE_GB",
+      "[告警] 定时备份(磁盘空间检查)失败:备份目录所在磁盘只剩 2.0 GB,低于下限 5.0 GB,这一轮不备份(下个小时再查)。请清理磁盘,或调整 BACKUP_MIN_FREE_GB",
     ]);
 
     platform.freeBytes = 50 * GB;
     at("2026-12-10T20:05:00Z");
     await backup.tick();
     expect(backedUp()).toHaveLength(2);
-    expect(alerts.at(-1)).toBe("[告警] 定时备份的磁盘空间检查已恢复正常");
+    expect(alerts.at(-1)).toBe("[告警] 定时备份(磁盘空间检查)已恢复正常");
   });
 
   it("清掉超过保留天数的,每个应用至少留最新一份", async () => {

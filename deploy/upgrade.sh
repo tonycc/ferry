@@ -32,7 +32,7 @@ HEALTH_POLL_INTERVAL="${HEALTH_POLL_INTERVAL:-3}"
 step() { printf '\n==> %s\n' "$*"; }
 fail() { echo "升级没有完成:$*" >&2; exit 1; }
 
-# 写错了(0、空、不是数字)会把刚做的备份也删掉,所以先检查
+# 写错了(0、负数、不是数字)时清理会出错,所以先检查
 case "$UPGRADE_BACKUP_KEEP" in
   '' | *[!0-9]* | 0*) fail "UPGRADE_BACKUP_KEEP 要是不小于 1 的整数,现在是“$UPGRADE_BACKUP_KEEP”" ;;
 esac
@@ -184,13 +184,15 @@ backup_database() {
   prune_backups
 }
 
-# 升级前备份只留最近 UPGRADE_BACKUP_KEEP 份。只认本脚本生成的 ferry-<日期>-<时间>.sql.gz(文件名按时间排序),
-# 目录里别的文件不动;只在新的备份成功后调用
+# 升级前备份只留最近 UPGRADE_BACKUP_KEEP 份(含这次的)。只认本脚本生成的 ferry-<日期>-<时间>.sql.gz(文件名按时间排序),
+# 目录里别的文件不动;只在新的备份成功后调用。这次的备份一定留下:服务器时钟曾经快过、
+# 或者有从别处拷来的备份时,别的文件名可能比它还晚
 prune_backups() {
-  local old
-  old="$(find "$BACKUP_DIR" -maxdepth 1 -type f -name 'ferry-*.sql.gz' | grep -E '/ferry-[0-9]{8}-[0-9]{6}\.sql\.gz$' | LC_ALL=C sort -r | tail -n +$((UPGRADE_BACKUP_KEEP + 1)) || true)"
+  local old current
+  current="$(basename "$BACKUP_FILE")"
+  old="$(ls -1 "$BACKUP_DIR" | grep -E '^ferry-[0-9]{8}-[0-9]{6}\.sql\.gz$' | grep -vxF -- "$current" | LC_ALL=C sort -r | tail -n +"$UPGRADE_BACKUP_KEEP" || true)"
   [ -n "$old" ] || return 0
-  printf '%s\n' "$old" | while IFS= read -r file; do rm -f -- "$file"; done
+  printf '%s\n' "$old" | while IFS= read -r name; do rm -f -- "$BACKUP_DIR/$name"; done
   echo "已删掉更早的升级前备份,只留最近 $UPGRADE_BACKUP_KEEP 份"
 }
 

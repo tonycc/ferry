@@ -1,4 +1,4 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import { tmpdir } from "node:os";
@@ -301,14 +301,33 @@ describe.skipIf(!enabled)("每天的定时备份(真实实例,任务 2.16)", () 
 
     psql(cid, "insert into daily_items values ('after backup')");
 
-    // deploy/README.md“恢复一个应用的数据库”第 2 步;服务器上直接读 /etc/dokploy,这里经容器读 Docker Desktop 虚拟机里的
-    docker("exec", cid, "sh", "-c", 'dropdb -U "$POSTGRES_USER" --force "$POSTGRES_DB" && createdb -U "$POSTGRES_USER" "$POSTGRES_DB"');
-    execFileSync("sh", [
-      "-c",
-      `docker run --rm --entrypoint gunzip -v /etc/dokploy:/x postgres:16 -c ${inRoot(`${dbAppName}/daily/${day}.sql.gz`)} | ` +
-        `docker exec -i ${cid} sh -c 'psql -q -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"'`,
-    ]);
-    expect(psql(cid, "select title from daily_items").trim()).toBe("before backup");
+    // 照 deploy/README.md“恢复一个应用的数据库”第 2 步的命令原样执行:在 Dokploy 容器里用 root 跑
+    // (它和服务器一样能读 /etc/dokploy、能用 docker),只把备份目录换成这个测试的
+    const readme = readFileSync(fileURLToPath(new URL("../../../../deploy/README.md", import.meta.url)), "utf8");
+    const block = /\*\*恢复一个应用的数据库\*\*[\s\S]*?```bash\n([\s\S]*?)```/.exec(readme)![1]!;
+    const steps = block
+      .replace(/^ {3}/gm, "")
+      .replaceAll("<数据库服务名>", dbAppName)
+      .replaceAll("<日期>", day)
+      .replaceAll("/etc/dokploy/ferry-backups/", `${root}/`);
+    const dokploy = docker("ps", "-q", "-f", "name=^dokploy\\.").trim().split("\n")[0]!;
+    try {
+      const out = execFileSync("docker", ["exec", "-i", dokploy, "bash", "-s"], { input: steps }).toString();
+      expect(out).toContain("恢复完成");
+      expect(psql(cid, "select title from daily_items").trim()).toBe("before backup");
+      // 恢复前的库导出到了 /root,里面有备份之后写进去的数据
+      const saved = execFileSync("docker", ["exec", dokploy, "bash", "-c", `gunzip -c /root/${dbAppName}-before-restore-*.sql.gz`]).toString();
+      expect(saved).toContain("after backup");
+
+      // 备份文件坏了:什么都不动
+      inDokployDir(`echo broken > ${inRoot(`${dbAppName}/daily/2000-01-01.sql.gz`)}`);
+      const broken = spawnSync("docker", ["exec", "-i", dokploy, "bash", "-s"], { input: steps.replaceAll(day, "2000-01-01") });
+      expect(broken.stdout.toString()).not.toContain("恢复完成");
+      expect(psql(cid, "select title from daily_items").trim()).toBe("before backup");
+      inDokployDir(`rm ${inRoot(`${dbAppName}/daily/2000-01-01.sql.gz`)}`);
+    } finally {
+      execFileSync("docker", ["exec", dokploy, "bash", "-c", `rm -f /root/${dbAppName}-before-restore-*.sql.gz`]);
+    }
   }, 5 * 60_000);
 
   it("备份 Ferry 自己:按 compose 项目找到数据库容器,数据库和代码包各一份;旧的定时备份被清掉", async () => {
