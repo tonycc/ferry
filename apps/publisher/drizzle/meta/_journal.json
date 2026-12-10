@@ -162,6 +162,13 @@
       "when": 1796882636638,
       "tag": "0022_oauth_tokens",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1796884601505,
+      "tag": "0023_personal_token_oauth",
+      "breakpoints": true
     }
   ]
 }

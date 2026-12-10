@@ -176,6 +176,8 @@ export const personalTokens = pgTable(
     createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
     lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    /** 浏览器授权(OAuth)建的授权行;员工在网页上手动生成的令牌为 false */
+    oauth: boolean("oauth").notNull().default(false),
   },
   (t) => [index("personal_tokens_user_idx").on(t.userId)],
 );

@@ -96,7 +96,7 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async saveToken(t: PersonalToken) {
-    const row = { ...t, lastUsedAt: t.lastUsedAt ?? null, revokedAt: t.revokedAt ?? null };
+    const row = { ...t, lastUsedAt: t.lastUsedAt ?? null, revokedAt: t.revokedAt ?? null, oauth: t.oauth ?? false };
     await this.db
       .insert(schema.personalTokens)
       .values(row)
@@ -169,7 +169,8 @@ function toPassword(row: typeof schema.userPasswords.$inferSelect): PasswordReco
 }
 
 function toToken(row: typeof schema.personalTokens.$inferSelect): PersonalToken {
-  return { ...row, lastUsedAt: row.lastUsedAt ?? undefined, revokedAt: row.revokedAt ?? undefined };
+  const { oauth, ...rest } = row;
+  return { ...rest, lastUsedAt: row.lastUsedAt ?? undefined, revokedAt: row.revokedAt ?? undefined, ...(oauth ? { oauth: true } : {}) };
 }
 
 function toInitial(row: typeof schema.initialPassword.$inferSelect): InitialPasswordRecord {
