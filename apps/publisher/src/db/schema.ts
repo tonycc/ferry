@@ -1,5 +1,5 @@
 import { sql } from "drizzle-orm";
-import { bigint, boolean, check, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
+import { bigint, boolean, check, date, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid } from "drizzle-orm/pg-core";
 
 /**
  * PostgreSQL 表结构,是数据库迁移的唯一来源。
@@ -98,6 +98,30 @@ export const appSecrets = pgTable(
   },
   (t) => [primaryKey({ columns: [t.appName, t.name] })],
 );
+
+/**
+ * 应用的访问记录(任务 2.14):某人某天(北京时间)访问过某个应用,同一天同一人一行。
+ * 登录网关放行登录用户时在内存里记下,定时写入;删除应用时随应用一起删掉
+ */
+export const appAccessDays = pgTable(
+  "app_access_days",
+  {
+    appName: text("app_name")
+      .notNull()
+      .references(() => apps.name, { onDelete: "cascade" }),
+    day: date("day", { mode: "string" }).notNull(),
+    userId: text("user_id").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.appName, t.day, t.userId] }), index("app_access_days_day_idx").on(t.day)],
+);
+
+/** 每个应用的最近访问时间(只往后改) */
+export const appLastAccess = pgTable("app_last_access", {
+  appName: text("app_name")
+    .primaryKey()
+    .references(() => apps.name, { onDelete: "cascade" }),
+  at: timestamp("at", { withTimezone: true }).notNull(),
+});
 
 /** 组织架构:部门树,由平台管理员在控制台维护。服务启动时读进内存,权限判定只查内存 */
 export const orgDepartments = pgTable("org_departments", {

@@ -12,6 +12,7 @@ import { isTerminal, type ReleaseState } from "./workflow/states";
 import type { AppRecord, AppVisibility, Audience, ReleaseError, ReleaseRecord, Store, StoreMutation, UploadTicket } from "./workflow/store";
 import { MAX_SECRETS_PER_APP, validateSecretName, validateSecretValue, type SecretBox } from "./secrets";
 import { memoryAuditLog, type AuditLog } from "./audit/log";
+import type { AccessLog } from "./access/log";
 import type { AuditAction } from "./audit/store";
 
 export interface ServiceConfig {
@@ -32,6 +33,8 @@ export interface ServiceConfig {
   secretBox?: SecretBox;
   /** 审计日志;不传时记在内存里(只有测试可以不传) */
   audit?: AuditLog;
+  /** 访问记录(任务 2.14):管理页显示最近访问时间,删除应用时丢掉它还没写库的记录 */
+  access?: Pick<AccessLog, "lastAccess" | "forget">;
   now?: () => Date;
 }
 
@@ -179,6 +182,8 @@ export interface AdminAppView extends AppView {
   /** 负责人下线的时间;管理员据此决定要不要删除 */
   unpublishedAt?: string;
   disabledReason?: string;
+  /** 最近一次有登录用户访问的时间;没有记录(从记录访问的版本起没人访问过)时没有这一项 */
+  lastAccessedAt?: string;
 }
 
 /** 转交弹窗用:现负责人和可以转给的人 */
@@ -768,6 +773,7 @@ export class PublisherService {
   async listAllApps(admin: User): Promise<AdminAppView[]> {
     requireAdmin(admin);
     const apps = await this.store.listApps();
+    const lastAccess = (await this.config.access?.lastAccess()) ?? (await this.store.lastAccess());
     return Promise.all(
       apps.map(async (app) => {
         const { directory } = this.adapters;
@@ -782,6 +788,7 @@ export class PublisherService {
           createdAt: app.createdAt.toISOString(),
           unpublishedAt: app.unpublishedAt?.toISOString(),
           disabledReason: app.disabled?.reason,
+          lastAccessedAt: lastAccess.get(app.name)?.toISOString(),
         };
       }),
     );
@@ -872,6 +879,7 @@ export class PublisherService {
       }
       await this.adapters.archives.removeAll(app.name);
       await this.store.deleteApp(app.name);
+      this.config.access?.forget(app.name);
       // 删除已经完成,通知发不出去不影响结果,只记日志
       await this.adapters.notifier
         .notify(app.ownerId, `应用 ${app.name} 已被管理员删除,数据已清除,应用名已释放`)

@@ -49,6 +49,11 @@ export interface GatewayConfig {
    * 编码进 __ferry_gateway 并在每次 /authz 时比对,改密或重置密码后已签发的应用 cookie 立即失效。
    */
   sessionEpoch?: (userId: string) => Promise<string | undefined>;
+  /**
+   * 放行登录用户访问应用时调用(记访问记录,任务 2.14)。每个请求都会调用,只能改内存、不能等待;
+   * 健康检查、跳转登录、无权访问都不调用
+   */
+  onAllowed?: (appName: string, userId: string) => void;
 }
 
 export interface GatewayResponse {
@@ -120,6 +125,7 @@ export class Gateway {
     const viewer = { id: userId, departments: await this.directory.departmentsOf(userId) };
     if (!(await this.service.canView(app, viewer))) return page(403, "你没有权限访问这个应用。请联系应用负责人(或他的部门负责人)调整可见范围");
 
+    this.config.onAllowed?.(app.name, userId);
     const name = (await this.directory.nameOf(userId)) ?? userId;
     const departmentNames = await Promise.all(
       viewer.departments.map(async (id) => (await this.directory.departmentNameOf(id)) ?? id),

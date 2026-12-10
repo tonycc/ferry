@@ -37,6 +37,7 @@ async function setup() {
   });
   let now = new Date("2026-11-18T08:00:00Z");
   const auth = new AuthService(new MemoryAuthStore(), directory, { now: () => now });
+  const allowed: [string, string][] = [];
   const gateway = new Gateway(service, directory, {
     secret: "x".repeat(32),
     ferryUrl: FERRY,
@@ -45,6 +46,7 @@ async function setup() {
     ticketTtlMs: 60_000,
     now: () => now,
     sessionEpoch: (userId) => auth.sessionEpoch(userId),
+    onAllowed: (appName, userId) => allowed.push([appName, userId]),
   });
   const allowedOrigins = new Set([FERRY]);
   const identity = createIdentity({ auth, directory, adminIds: new Set(), devAuth: false, allowedOrigins });
@@ -123,7 +125,7 @@ async function setup() {
     return setCookie.split(";")[0]!;
   }
 
-  return { app, auth, service, store, gateway, directory, authz, ferryLogin, visit, addApp, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
+  return { app, auth, service, store, gateway, directory, allowed, authz, ferryLogin, visit, addApp, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
 }
 
 describe("登录网关", () => {
@@ -246,6 +248,26 @@ describe("登录网关", () => {
     expect((await authz("crm.apps.test", "/healthz", { "x-ferry-health": token })).statusCode).toBe(403);
     expect((await authz("ledger.apps.test", "/admin", { "x-ferry-health": token })).statusCode).toBe(403);
     expect((await authz("ledger.apps.test", "/healthz", { "x-ferry-health": token }, "POST")).statusCode).toBe(403);
+  });
+
+  it("只在放行登录用户时记访问:健康检查、跳转登录、登录回调、无权访问、停用都不记", async () => {
+    const { authz, addApp, visit, gateway, store, allowed } = await setup();
+    await addApp("ledger");
+    await addApp("crm", { visibility: "self" });
+    const token = gateway.healthToken("ledger.apps.test");
+    expect((await authz("ledger.apps.test", "/healthz", { "x-ferry-health": token })).statusCode).toBe(200);
+    expect((await authz("ledger.apps.test", "/")).statusCode).toBe(302);
+    const bob = await visit("A002");
+    const carol = await visit("B001");
+    expect((await authz("ledger.apps.test", "/", { cookie: carol })).statusCode).toBe(403);
+    expect(allowed).toEqual([]);
+
+    expect((await authz("ledger.apps.test", "/a.js", { cookie: bob })).statusCode).toBe(200);
+    expect(allowed).toEqual([["ledger", "dingtalk:bob"]]);
+
+    await store.setAppDisabled("ledger", { by: "admin", at: new Date() });
+    expect((await authz("ledger.apps.test", "/", { cookie: bob })).statusCode).toBe(403);
+    expect(allowed).toHaveLength(1);
   });
 
   it("同名 cookie 有多个时逐个检查:别的应用往上级域名塞的假 cookie 不会造成反复跳转", async () => {

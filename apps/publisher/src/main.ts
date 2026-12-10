@@ -5,6 +5,7 @@ import { FsArchiveStore } from "./adapters/archive-store";
 import { HttpHealthChecker, probeGateway } from "./adapters/health";
 import { GitleaksScanner } from "./adapters/gitleaks";
 import { AuditLog } from "./audit/log";
+import { AccessLog } from "./access/log";
 import { Alerts } from "./alerts";
 import { MemoryAuditStore, type AuditStore } from "./audit/store";
 import { PostgresAuditStore } from "./db/postgres-audit-store";
@@ -82,6 +83,25 @@ if (config.DATABASE_URL) {
   notices.warn("未设置 DATABASE_URL:内存存储,重启后数据丢失", "未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
   store = new MemoryStore();
 }
+
+// 应用的访问记录(任务 2.14):登录网关放行时只记在内存里,每分钟写一次库;Ferry 退出前再写一次
+const access = new AccessLog(store);
+let shuttingDown = false;
+/** 把还没写库的访问记录写进去,最多等 3 秒(Docker 停容器时只给 10 秒) */
+async function flushAccess(): Promise<void> {
+  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3000).unref());
+  await Promise.race([access.flush(), timeout]).catch((err: Error) => console.error(`写入访问记录失败: ${err.message}`));
+}
+for (const signal of ["SIGTERM", "SIGINT"] as const) {
+  process.once(signal, () => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    void flushAccess().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
+  });
+}
+setInterval(() => {
+  void access.flush().catch((err: Error) => console.error(`写入访问记录失败(下一分钟重试): ${err.message}`));
+}, 60_000).unref();
 
 // 地址配置:环境变量优先,其次是设置向导写进数据库的(docs/setup-wizard.md)。还没完成初始化时只开放设置向导
 const instance = resolveInstance(process.env, config, await setupStore.getSettings());
@@ -200,6 +220,7 @@ const service = new PublisherService(store, engine, adapters, {
   templates,
   secretBox,
   audit,
+  access,
 });
 
 const publicUrl = new URL(ferryUrl);
@@ -275,6 +296,7 @@ const gateway = new Gateway(service, directory, {
   ticketTtlMs: 60_000,
   now: () => new Date(),
   sessionEpoch: (userId) => auth.sessionEpoch(userId),
+  onAllowed: (appName, userId) => access.record(appName, userId),
 });
 // Traefik 访问 /authz 的地址:写网关配置用,设置向导装证书后也用它重写一次网关配置来触发 Traefik 加载
 const authAddress = config.GATEWAY_AUTH_URL ?? `http://host.docker.internal:${config.PORT}/authz`;
@@ -284,7 +306,7 @@ const identity = createIdentity({ auth, directory, adminIds, devAuth: config.DEV
 /** 按新的地址配置重启:先把响应发出去再退出,容器里由 Docker 的 restart: unless-stopped 拉起来 */
 function restart(reason: string): void {
   console.warn(`${reason},Ferry 退出以按新配置启动(本机 tsx watch 不会自动拉起,要手动重启)`);
-  setTimeout(() => process.exit(0), 500).unref();
+  setTimeout(() => void flushAccess().finally(() => process.exit(0)), 500).unref();
 }
 
 // 控制台的“证书”页:有正式地址时才有。Traefik 实际出示的证书只在接了 Dokploy 时能读
@@ -452,6 +474,7 @@ const runMaintenanceGc = (scheduleMinAgeMs: number): Promise<void> => {
     auth.pruneExpiredSessions().catch((err: Error) => server.log.error(`清理过期登录会话失败: ${err.message}`)),
     setupService.pruneExpiredSessions().catch((err: Error) => server.log.error(`清理过期向导会话失败: ${err.message}`)),
     service.pruneExpiredUploads().catch((err: Error) => server.log.error(`清理过期上传凭据失败: ${err.message}`)),
+    access.prune().catch((err: Error) => server.log.error(`清理过期访问记录失败: ${err.message}`)),
     config.FERRY_PLATFORM === "dokploy" && (instance.initialized || instance.switched)
       ? adapters.platform
           .cleanupServerSchedules({ minAgeMs: scheduleMinAgeMs })

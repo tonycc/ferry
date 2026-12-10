@@ -4,6 +4,7 @@ import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import type { Manifest } from "@ferry/manifest";
+import type { AccessBatch } from "../access/log";
 import { TERMINAL_STATES, type ReleaseState } from "../workflow/states";
 import type {
   AppRecord,
@@ -250,6 +251,8 @@ export class PostgresStore implements Store {
         .limit(1);
       if (unfinished) throw new Error(`应用 ${name} 仍有未结束的发布单,不能删除`);
       await tx.delete(schema.appSecrets).where(eq(schema.appSecrets.appName, name));
+      await tx.delete(schema.appAccessDays).where(eq(schema.appAccessDays.appName, name));
+      await tx.delete(schema.appLastAccess).where(eq(schema.appLastAccess.appName, name));
       await tx.delete(schema.uploads).where(eq(schema.uploads.appName, name));
       await tx.delete(schema.releases).where(eq(schema.releases.appName, name));
       await tx.delete(schema.apps).where(eq(schema.apps.name, name));
@@ -521,6 +524,56 @@ export class PostgresStore implements Store {
       .returning({ name: schema.appSecrets.name });
     return deleted.length > 0;
   }
+
+  async recordAccess(batch: AccessBatch) {
+    // 只写还存在的应用:写库前被删除的应用的记录直接丢掉,不让整批因为外键失败
+    await this.db.transaction(async (tx) => {
+      for (const rows of chunks(batch.days, ACCESS_CHUNK)) {
+        const values = sql.join(
+          rows.map((r) => sql`(${r.appName}, ${r.day}::date, ${r.userId})`),
+          sql`, `,
+        );
+        await tx.execute(sql`
+          INSERT INTO app_access_days (app_name, day, user_id)
+          SELECT v.app_name, v.day, v.user_id FROM (VALUES ${values}) AS v(app_name, day, user_id)
+          WHERE EXISTS (SELECT 1 FROM apps WHERE apps.name = v.app_name)
+          ON CONFLICT DO NOTHING`);
+      }
+      for (const rows of chunks(batch.last, ACCESS_CHUNK)) {
+        const values = sql.join(
+          rows.map((r) => sql`(${r.appName}, ${r.at.toISOString()}::timestamptz)`),
+          sql`, `,
+        );
+        await tx.execute(sql`
+          INSERT INTO app_last_access (app_name, at)
+          SELECT v.app_name, v.at FROM (VALUES ${values}) AS v(app_name, at)
+          WHERE EXISTS (SELECT 1 FROM apps WHERE apps.name = v.app_name)
+          ON CONFLICT (app_name) DO UPDATE SET at = GREATEST(app_last_access.at, EXCLUDED.at)`);
+      }
+    });
+  }
+
+  async lastAccess() {
+    const rows = await this.db.select().from(schema.appLastAccess);
+    return new Map(rows.map((r) => [r.appName, r.at]));
+  }
+
+  async pruneAccessDays(beforeDay: string) {
+    const deleted = await this.db
+      .delete(schema.appAccessDays)
+      .where(sql`${schema.appAccessDays.day} < ${beforeDay}::date`)
+      .returning({ appName: schema.appAccessDays.appName });
+    return deleted.length;
+  }
+}
+
+/** 访问记录一条语句最多写多少行(PostgreSQL 一条语句的参数个数有上限) */
+const ACCESS_CHUNK = 1000;
+
+function chunks<T>(items: T[], size: number): T[][] {
+  const result: T[][] = [];
+  for (let i = 0; i < items.length; i += size) result.push(items.slice(i, i + size));
+  return result;
 }
 
 type AppRow = typeof schema.apps.$inferSelect;

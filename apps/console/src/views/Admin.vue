@@ -394,6 +394,11 @@ onMounted(() => void load());
               </div>
             </template>
           </el-table-column>
+          <el-table-column label="最近访问" width="120">
+            <template #default="{ row }">
+              <span class="status-note" :title="time(row.lastAccessedAt)">{{ relativeTime(row.lastAccessedAt) }}</span>
+            </template>
+          </el-table-column>
           <el-table-column label="创建时间" width="120">
             <template #default="{ row }">
               <span class="status-note" :title="time(row.createdAt)">{{ relativeTime(row.createdAt) }}</span>

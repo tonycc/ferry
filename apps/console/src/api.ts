@@ -142,6 +142,8 @@ export interface AdminAppView extends AppView {
   departmentNames: string[];
   createdAt: string;
   unpublishedAt?: string;
+  /** 最近一次有登录用户访问的时间;从开始记访问起没人访问过时没有 */
+  lastAccessedAt?: string;
 }
 
 export type AuditAction =
