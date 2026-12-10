@@ -19,6 +19,8 @@ const hideRevoked = ref(false);
 const created = ref<string>();
 const clientTab = ref<"claude" | "agy" | "codex" | "workbuddy" | "json">("claude");
 const copiedKey = ref<string>();
+/** 支持浏览器授权的 agent(Claude Code、通用 JSON)用哪种方式接入;刚生成令牌时切到令牌 */
+const authMode = ref<"browser" | "token">("browser");
 
 const mcpUrl = `${location.origin}/mcp`;
 const httpsSince = ref<string>();
@@ -27,7 +29,9 @@ const recentlySwitched = computed(() => !!httpsSince.value && Date.now() - Date.
 const tokenPreview = computed(() => created.value ?? "<你的个人令牌>");
 const cli = computed(
   () =>
-    `claude mcp add --transport http --scope user ferry ${mcpUrl} --header "Authorization: Bearer ${tokenPreview.value}"\n` +
+    (authMode.value === "browser"
+      ? `claude mcp add --transport http --scope user ferry ${mcpUrl}\n`
+      : `claude mcp add --transport http --scope user ferry ${mcpUrl} --header "Authorization: Bearer ${tokenPreview.value}"\n`) +
     ruleCommand(AGENT_RULE_FILES.claude),
 );
 const agy = computed(
@@ -41,7 +45,18 @@ const workbuddy = computed(() =>
   `"ferry": ${JSON.stringify({ type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${tokenPreview.value}` } }, null, 2)}`,
 );
 const json = computed(() =>
-  JSON.stringify({ mcpServers: { ferry: { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${tokenPreview.value}` } } } }, null, 2),
+  JSON.stringify(
+    {
+      mcpServers: {
+        ferry:
+          authMode.value === "browser"
+            ? { type: "http", url: mcpUrl }
+            : { type: "http", url: mcpUrl, headers: { Authorization: `Bearer ${tokenPreview.value}` } },
+      },
+    },
+    null,
+    2,
+  ),
 );
 
 const activeCount = computed(() => tokens.value.filter((t) => !t.revoked).length);
@@ -62,6 +77,7 @@ async function create() {
   try {
     const result = await api.post<{ token: string }>("/api/tokens", { label: label.value.trim() || undefined });
     created.value = result.token;
+    authMode.value = "token";
     label.value = "";
     await load();
     currentPage.value = 1;
@@ -177,7 +193,15 @@ onMounted(() => {
 
       <el-tabs v-model="clientTab" class="client-tabs">
         <el-tab-pane label="Claude Code" name="claude">
-          <p class="tab-desc">
+          <el-radio-group v-model="authMode" size="small" class="auth-mode">
+            <el-radio-button value="browser">浏览器授权</el-radio-button>
+            <el-radio-button value="token">个人令牌</el-radio-button>
+          </el-radio-group>
+          <p v-if="authMode === 'browser'" class="tab-desc">
+            在终端运行下方命令，再在 Claude Code 里运行 <code>/mcp</code>、选 <code>ferry</code>，在打开的网页上登录并点“允许”。
+            第二行把默认用 Ferry 发布的规则写入 <code>~/.claude/CLAUDE.md</code>，已有内容不受影响：
+          </p>
+          <p v-else class="tab-desc">
             在终端运行下方命令（<code>--scope user</code> 表示在你电脑的所有项目目录里都生效）。第二行把默认用 Ferry 发布的规则写入
             <code>~/.claude/CLAUDE.md</code>，已有内容不受影响：
           </p>
@@ -268,7 +292,14 @@ onMounted(() => {
         </el-tab-pane>
 
         <el-tab-pane label="通用 MCP (JSON)" name="json">
-          <p class="tab-desc">适用于其他支持远程 HTTP MCP 的客户端（如 Cursor、Windsurf 等）：</p>
+          <el-radio-group v-model="authMode" size="small" class="auth-mode">
+            <el-radio-button value="browser">浏览器授权</el-radio-button>
+            <el-radio-button value="token">个人令牌</el-radio-button>
+          </el-radio-group>
+          <p v-if="authMode === 'browser'" class="tab-desc">
+            适用于支持 MCP 浏览器授权（OAuth）的客户端：第一次连接时会打开网页，登录并点“允许”。客户端连不上时改用个人令牌：
+          </p>
+          <p v-else class="tab-desc">适用于其他支持远程 HTTP MCP 的客户端（如 Cursor、Windsurf 等）：</p>
           <div class="terminal-box">
             <div class="terminal-header">
               <span class="terminal-dots"><i /><i /><i /></span>
@@ -395,6 +426,7 @@ onMounted(() => {
 }
 
 .client-tabs { margin-top: 8px; }
+.auth-mode { margin: 4px 0 8px; }
 .tab-desc { margin: 4px 0 10px; color: var(--color-text-secondary); font-size: 13px; line-height: 1.6; }
 .term-copy { color: #CBD5E1 !important; font-size: 12px; }
 .term-copy:hover { color: #fff !important; background: rgba(255, 255, 255, 0.08) !important; }
