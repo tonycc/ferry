@@ -1198,6 +1198,18 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
   });
 
+  it("重新授权只作废以前的浏览器授权,不动碰巧同名的手动令牌", async () => {
+    const { auth } = setup(c.createAuth());
+    const label = "WorkBuddy Connector(浏览器授权)";
+    const manual = await auth.createToken("dingtalk:alice", label);
+    const first = await auth.grantOAuth("dingtalk:alice", "fc_client", label);
+    const second = await auth.grantOAuth("dingtalk:alice", "fc_client", label);
+    expect(await auth.tokenUser(manual.token)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(first.accessToken)).toBeUndefined();
+    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect((await auth.listTokens("dingtalk:alice")).filter((t) => !t.revoked)).toHaveLength(2);
+  });
+
   it("同一个 agent 重新授权,以前的授权作废;定期清理过期的授权码和令牌", async () => {
     const { auth, time } = setup(c.createAuth());
     const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");

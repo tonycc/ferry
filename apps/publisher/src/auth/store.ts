@@ -40,6 +40,8 @@ export interface PersonalToken {
   createdAt: Date;
   lastUsedAt?: Date;
   revokedAt?: Date;
+  /** 浏览器授权(OAuth)建的授权行;重新授权时只作废这种,不动员工手动生成的令牌 */
+  oauth?: boolean;
 }
 
 /**

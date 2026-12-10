@@ -613,10 +613,11 @@ export class AuthService {
 
   /**
    * 授权码核对通过后建一条授权(个人令牌页上的一行,名称 label),签发访问令牌和刷新令牌。
-   * 同一个人对同一个 agent(同名)以前的授权一并作废:换了电脑、清了缓存重新授权时,旧的不再留着
+   * 同一个人对同一个 agent(同名)以前的浏览器授权一并作废:换了电脑、清了缓存重新授权时,旧的不再留着。
+   * 员工手动生成的令牌即使碰巧同名也不动
    */
   async grantOAuth(userId: string, clientId: string, label: string): Promise<OAuthTokens> {
-    const previous = (await this.store.listTokens(userId)).filter((t) => t.label === label && !t.revokedAt);
+    const previous = (await this.store.listTokens(userId)).filter((t) => t.oauth && t.label === label && !t.revokedAt);
     const grant: PersonalToken = {
       id: randomUUID(),
       // 授权本身没有可用的令牌明文:放一个谁也不知道的随机值,占住唯一约束
@@ -624,6 +625,7 @@ export class AuthService {
       userId,
       label,
       createdAt: this.config.now(),
+      oauth: true,
     };
     await this.store.saveToken(grant);
     await this.audit.record(userId, "token.create", undefined, { tokenId: grant.id, label, oauth: true });
