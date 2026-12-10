@@ -333,6 +333,8 @@ const server = buildServer(service, identity, {
     dingtalk,
     dingtalkSettings,
     routes: { allowedOrigins, secureCookie: publicUrl.protocol === "https:" },
+    // 有正式地址时元数据只用 Ferry 自己的地址,不信任请求里伪造的 Host;本机开发时按请求的 Host
+    oauth: { publicUrl: ferryUrl, trustedOrigins: instance.publicUrl ? [ferryUrl, agentUrl] : undefined },
   },
   hosts: {
     publicUrl: instance.publicUrl,

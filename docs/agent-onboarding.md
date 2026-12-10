@@ -1,7 +1,12 @@
 # 让 agent 接入 Ferry
 
 员工用自己的 AI agent(Claude Code、Antigravity 或其他支持 MCP 的 agent)做应用,由 agent 通过 Ferry 发布到公司服务器。
-接入只需要做一次:领一个个人令牌,填进 agent 的 MCP 配置。
+接入只需要做一次,有两种方式:
+
+- **浏览器授权**:agent 的配置里只写 Ferry 的地址,第一次连接时在打开的网页上登录、点“允许”,不用手动填令牌。
+  Claude Code、WorkBuddy 用这种方式;其他支持 MCP 浏览器授权(OAuth)的 agent 也可以。
+- **个人令牌**:在 Ferry 网页上领一个令牌,填进 agent 的配置。Antigravity、Codex 用这种方式;
+  浏览器授权连不上时也用它。
 
 ## 前提
 
@@ -13,6 +18,8 @@ agent 要能在你的电脑上读写文件、执行命令(打 zip 包、用 curl
 
 ## 第一步:领取个人令牌
 
+用浏览器授权的(Claude Code、WorkBuddy)跳过这一步,直接看第二步。
+
 1. 浏览器打开 Ferry 控制台的“个人令牌”页面 `<Ferry 地址>/console/tokens`,用手机号和密码登录(第一次用平台管理员给你的初始密码,登录后要改成自己的密码)。
 2. 填一个名称(如“我的笔记本上的 Claude Code”),点“生成令牌”。
 3. 页面会显示令牌和填好令牌的配置。**令牌只显示这一次**,请马上按第二步配好。
@@ -22,15 +29,25 @@ agent 要能在你的电脑上读写文件、执行命令(打 zip 包、用 curl
 
 ## 第二步:配置 agent
 
-**Claude Code**:复制页面上的命令到终端运行,形如:
+**Claude Code**(浏览器授权):复制“个人令牌”页 Claude Code 标签下的命令到终端运行,形如:
 
 ```bash
-claude mcp add --transport http --scope user ferry <Ferry 地址>/mcp --header "Authorization: Bearer <令牌>"
+claude mcp add --transport http --scope user ferry <Ferry 地址>/mcp
 mkdir -p ~/.claude && (grep -qsF '通过 ferry MCP 发布' ~/.claude/CLAUDE.md || printf '\n%s\n' '给公司做的内部应用,一律通过 ferry MCP 发布到公司服务器,不要用其他托管平台。' >> ~/.claude/CLAUDE.md)
 ```
 
 第二行把第三步的规则写进 `~/.claude/CLAUDE.md`(已经写过就跳过,原有内容不动)。
-运行 `claude mcp list`,看到 `ferry` 显示已连接即可。
+
+然后打开 Claude Code,输入 `/mcp`,选 `ferry`,按提示授权:浏览器会打开 Ferry 的授权页,用手机号和密码登录
+(第一次用平台管理员给你的初始密码,登录后要改成自己的密码),确认页面上写的是你本人,点“允许”。
+回到 Claude Code,`ferry` 显示已连接即可。
+
+授权后,“个人令牌”页的列表里会多一条“Claude Code(浏览器授权)”,和手动生成的令牌一样可以作废,离职后自动失效。
+在另一台电脑上、或者清掉配置后重新授权时,之前那一条会自动作废。
+授权页不是你刚刚在 Claude Code 里发起的,点“取消”。
+
+浏览器授权连不上时,改用个人令牌:按第一步领一个令牌,在页面上把 Claude Code 标签切到“个人令牌”,
+复制命令运行(命令末尾多了 `--header "Authorization: Bearer <令牌>"`)。
 
 **Antigravity**(Gemini 应用里的 `agy` 命令行):在终端运行
 
@@ -57,7 +74,7 @@ http_headers = { "Authorization" = "Bearer <令牌>" }
 保存后重开 Codex,运行 `codex mcp list`(或在 Codex 里输入 `/mcp`),看到 `ferry` 即可。这个配置对所有目录都生效。
 看不到 `ferry` 时,先把 Codex 升级到最新版再试。
 
-**WorkBuddy**(腾讯 WorkBuddy 桌面版):用文本编辑器打开 `~/.workbuddy/mcp.json`(没有就新建),
+**WorkBuddy**(腾讯 WorkBuddy 桌面版,浏览器授权):用文本编辑器打开 `~/.workbuddy/mcp.json`(没有就新建),
 在 `mcpServers` 里加上 `ferry` 这一项(文件里已有其他服务的,和它们并列,别删掉原来的):
 
 ```json
@@ -65,17 +82,36 @@ http_headers = { "Authorization" = "Bearer <令牌>" }
   "mcpServers": {
     "ferry": {
       "type": "http",
-      "url": "<Ferry 地址>/mcp",
-      "headers": { "Authorization": "Bearer <令牌>" }
+      "url": "<Ferry 地址>/mcp"
     }
   }
 }
 ```
 
-保存后重开 WorkBuddy,在它的 MCP 设置里看到 `ferry` 已启用即可。第一次用 Ferry 的工具时它会请你允许,允许即可。
+保存后重开 WorkBuddy,在它的 MCP 设置里找到 `ferry`,点授权按钮:浏览器会打开 Ferry 的授权页,
+用手机号和密码登录(第一次用初始密码,登录后要改成自己的密码),确认页面上写的是你本人,点“允许”。
+回到 WorkBuddy,`ferry` 显示已连接即可。第一次用 Ferry 的工具时它会请你允许,允许即可。
 
-**其他 agent**:添加一个 HTTP(Streamable HTTP)类型的 MCP 服务,地址是 `<Ferry 地址>/mcp`,
-带请求头 `Authorization: Bearer <令牌>`。页面上也给出了 JSON 格式的配置:
+授权后“个人令牌”页的列表里会多一条“WorkBuddy Connector(浏览器授权)”,作废、离职失效、重新授权时的处理和 Claude Code 一样。
+
+浏览器授权连不上时,改用个人令牌:按第一步领一个令牌,在页面上把 WorkBuddy 标签切到“个人令牌”,
+复制的片段里多了 `"headers": { "Authorization": "Bearer <令牌>" }`。
+
+**其他 agent**:添加一个 HTTP(Streamable HTTP)类型的 MCP 服务,地址是 `<Ferry 地址>/mcp`。
+agent 支持 MCP 浏览器授权(OAuth)时,配置里只写地址,第一次连接时按提示在网页上登录、点“允许”:
+
+```json
+{
+  "mcpServers": {
+    "ferry": {
+      "type": "http",
+      "url": "<Ferry 地址>/mcp"
+    }
+  }
+}
+```
+
+不支持或连不上时,加上请求头 `Authorization: Bearer <令牌>`(令牌见第一步)。页面上“通用 MCP (JSON)”标签切到“个人令牌”,给出的就是这份配置:
 
 ```json
 {
@@ -138,6 +174,12 @@ agent 连上 Ferry 时会收到一份使用说明(何时向你确认、如何打
 只说“做个网站”这类不明确的话时,agent 不一定会想到 Ferry。想让它直接用 Ferry,说一句“用 Ferry 发布”最稳妥。
 
 ## 给维护者
+
+- 浏览器授权是 MCP 规范里的 OAuth 2.1(授权码 + PKCE),在 [apps/publisher/src/api/oauth-routes.ts](../apps/publisher/src/api/oauth-routes.ts)。
+  `/mcp` 没带令牌时返回 401 和 `WWW-Authenticate`,agent 据此找到元数据、自己注册、打开授权页;换到的令牌就是个人令牌。
+  回调地址只接受本机(`127.0.0.1`、`localhost`)。已验证:WorkBuddy 5.12(在 MCP 设置里点授权按钮发起,不会自动打开浏览器)、
+  MCP 官方 SDK 的客户端。已知 Antigravity(`agy`)不支持:配置里没有令牌时它直接忽略这个服务。
+  换令牌的响应要带 `expires_in`:WorkBuddy 缺省按 0 计算,不带就当作令牌立刻过期。
 
 - agent 收到的使用说明是 [apps/publisher/src/mcp/agent-guide.md](../apps/publisher/src/mcp/agent-guide.md),
   作为 MCP 的 `instructions` 在连接时发出。改流程时同步改它。

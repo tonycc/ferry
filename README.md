@@ -33,7 +33,7 @@ Ferry 夹在 AI Agent 与 [Dokploy](https://dokploy.com/) 之间：兼容 **Clau
 | | **员工 · 在 AI Agent 中对话发布** | **管理员与负责人 · 在 Web 控制台治理** |
 | --- | --- | --- |
 | **适合** | 从零构建内部小工具、登记表、看板，一键发布与迭代修复 | 应用治理、权限与密钥配置、人员与部门维护、证书与审计运维 |
-| **如何交互** | 配置个人令牌后，通过 MCP 工具在对话中自动拉模板、打包上传、发布、看日志、回滚与下线 | 访问 `<Ferry 地址>/console/`（Vue 3 + Element Plus）进行可视化管理 |
+| **如何交互** | 浏览器授权或配置个人令牌后，通过 MCP 工具在对话中自动拉模板、打包上传、发布、看日志、回滚与下线 | 访问 `<Ferry 地址>/console/`（Vue 3 + Element Plus）进行可视化管理 |
 | **如何把控** | 发布前由员工确认应用名与可见范围；失败时 Agent 自动读取结构化日志修复并重试 | 无需发布前审批；管理员可随时停用/恢复/转交/彻底删除任意应用，全程审计留痕 |
 | **典型动作** | “做个报销登记表并发布给本部门用”、“看看线上报错日志”、“回滚到上一版本” | 配置应用密钥、设置指定范围可见、同步钉钉通讯录、上传/替换 HTTPS 证书、查看审计日志 |
 
@@ -71,15 +71,16 @@ bash scripts/install.sh
 
 ### 2. 让员工的 AI Agent 接入（3 步上手）
 
-每位员工只需配置一次个人令牌即可开始用自然语言发布应用：
+每位员工只需接入一次即可开始用自然语言发布应用：
 
-1. **领取个人令牌**：打开 `<Ferry 地址>/console/tokens`，用手机号和初始密码登录（首次登录须修改密码），生成个人令牌。
-2. **写入 Agent MCP 配置**（以 Claude Code 为例，其他 Agent 见[Agent 接入指南](docs/agent-onboarding.md)）：
+1. **添加 MCP 服务**（以 Claude Code 为例，其他 Agent 见[Agent 接入指南](docs/agent-onboarding.md)）：
 
    ```bash
-   claude mcp add --transport http --scope user ferry <Ferry 地址>/mcp --header "Authorization: Bearer <令牌>"
+   claude mcp add --transport http --scope user ferry <Ferry 地址>/mcp
    ```
 
+2. **浏览器授权**：在 Claude Code 里输入 `/mcp`，选 `ferry`，在打开的 Ferry 页面上用手机号和密码登录（首次登录须修改密码），点“允许”。
+   WorkBuddy 在 MCP 设置里点授权按钮，同样在网页上登录授权。不支持浏览器授权的 Agent（如 Antigravity）改为在 `<Ferry 地址>/console/tokens` 生成个人令牌，填进 MCP 配置的 `Authorization` 请求头。
 3. **对话发布应用**：直接告诉 Agent 你想做的工具，例如：
 
    > 帮我做一个报销登记的小应用，能填报销人、金额、事由，本部门的同事可以看到。做好后发布。
