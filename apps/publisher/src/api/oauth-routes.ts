@@ -2,7 +2,6 @@ import { createHash, randomBytes } from "node:crypto";
 import type { FastifyInstance, FastifyReply, FastifyRequest } from "fastify";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
-import { UserError } from "../errors";
 import { requireSameOrigin, sessionUserFrom } from "../identity";
 import { PAGE_STYLE } from "./pages";
 
@@ -22,8 +21,18 @@ import { PAGE_STYLE } from "./pages";
 export interface OAuthRouteOptions {
   /** 浏览器打开 Ferry 的地址(PUBLIC_URL):授权页在这里,登录 cookie 也在这里 */
   publicUrl: string;
+  /**
+   * 元数据里可以用的 Ferry 地址(PUBLIC_URL、AGENT_URL)。请求的 Host 不在其中时,元数据一律用 publicUrl,
+   * 不把伪造的 Host 写进去。不传时(本机开发,没有正式地址)按请求的 Host
+   */
+  trustedOrigins?: readonly string[];
   allowedOrigins: ReadonlySet<string>;
   now?: () => number;
+}
+
+/** registerOAuthRoutes 交给 /mcp 用的:没带令牌时的 WWW-Authenticate */
+export interface OAuthRoutes {
+  wwwAuthenticate(req: FastifyRequest): string;
 }
 
 const CODE_TTL_MS = 60_000;
@@ -41,31 +50,38 @@ interface PendingCode {
   clientId: string;
   client: Client;
   redirectUri: string;
+  /** 授权请求里显式带了 redirect_uri:换令牌时也必须带上(RFC 6749 4.1.3) */
+  redirectUriGiven: boolean;
   challenge: string;
   expiresAt: number;
 }
 
-/** 请求方看到的 Ferry 地址:agent 用哪个地址连上来,元数据里就给哪个地址 */
-export function requestOrigin(req: FastifyRequest): string {
-  const forwarded = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim();
-  const proto = forwarded === "https" || forwarded === "http" ? forwarded : req.protocol;
-  return `${proto}://${req.headers.host}`;
-}
-
-/** /mcp 没带令牌或令牌无效时,告诉 agent 去哪里找授权信息 */
-export function wwwAuthenticate(req: FastifyRequest): string {
-  return `Bearer resource_metadata="${requestOrigin(req)}/.well-known/oauth-protected-resource/mcp"`;
-}
+/** 授权请求里认得的参数;表单只回填这些,其他参数一律丢掉 */
+const AUTHORIZE_PARAMS = ["response_type", "client_id", "redirect_uri", "code_challenge", "code_challenge_method", "state", "resource", "scope"] as const;
 
 export function registerOAuthRoutes(
   app: FastifyInstance,
   auth: AuthService,
   directory: Directory,
   options: OAuthRouteOptions,
-): void {
+): OAuthRoutes {
   const now = options.now ?? Date.now;
   const publicOrigin = new URL(options.publicUrl).origin;
+  const trusted = options.trustedOrigins ? new Set(options.trustedOrigins.map((o) => new URL(o).origin)) : undefined;
   const codes = new Map<string, PendingCode>();
+
+  /** 请求方看到的 Ferry 地址:agent 用哪个地址连上来,元数据里就给哪个地址;不是 Ferry 自己的地址时用 publicUrl */
+  const requestOrigin = (req: FastifyRequest): string => {
+    const forwarded = String(req.headers["x-forwarded-proto"] ?? "").split(",")[0]?.trim();
+    const proto = forwarded === "https" || forwarded === "http" ? forwarded : req.protocol;
+    let origin: string;
+    try {
+      origin = new URL(`${proto}://${req.headers.host ?? ""}`).origin;
+    } catch {
+      return publicOrigin;
+    }
+    return !trusted || trusted.has(origin) ? origin : publicOrigin;
+  };
 
   const sweep = () => {
     const t = now();
@@ -120,6 +136,22 @@ export function registerOAuthRoutes(
 
   type AuthorizeQuery = Record<string, string | undefined>;
 
+  /** 只留认得的参数;同一个参数出现多次(会被解析成数组)时返回 undefined */
+  const pickParams = (raw: Record<string, unknown>): AuthorizeQuery | undefined => {
+    const picked: AuthorizeQuery = {};
+    for (const key of AUTHORIZE_PARAMS) {
+      const value = raw[key];
+      if (value === undefined) continue;
+      if (typeof value !== "string") return undefined;
+      picked[key] = value;
+    }
+    return picked;
+  };
+  const DUPLICATE = "授权请求的参数有重复,请在 agent 里重新发起授权";
+  /** 回到授权页(GET)的站内地址:登录过期时登录后回到这里 */
+  const authorizePath = (q: AuthorizeQuery) =>
+    `/oauth/authorize?${new URLSearchParams(Object.entries(q).filter((e): e is [string, string] => e[1] !== undefined))}`;
+
   /** 检查授权请求;回调地址不可信时不能跳回去,只能在页面上报错 */
   const checkRequest = (q: AuthorizeQuery) => {
     const client = q.client_id ? decodeClient(q.client_id) : undefined;
@@ -141,17 +173,19 @@ export function registerOAuthRoutes(
     return userId && (await auth.sessionEpoch(userId)) ? userId : undefined;
   };
 
-  app.get<{ Querystring: AuthorizeQuery }>("/oauth/authorize", async (req, reply) => {
-    const checked = checkRequest(req.query);
+  app.get<{ Querystring: Record<string, unknown> }>("/oauth/authorize", async (req, reply) => {
+    const query = pickParams(req.query);
+    if (!query) return page(reply, 400, errorBody(DUPLICATE));
+    const checked = checkRequest(query);
     if ("fatal" in checked) return page(reply, 400, errorBody(checked.fatal!));
-    if ("error" in checked) return reply.redirect(withParams(checked.redirectUri, { error: checked.error, state: req.query.state }));
+    if ("error" in checked) return reply.redirect(withParams(checked.redirectUri, { error: checked.error, state: query.state }));
 
     const userId = await browserUser(req);
-    if (!userId) return reply.redirect(`/login?next=${encodeURIComponent(req.url)}`);
+    if (!userId) return reply.redirect(`/login?next=${encodeURIComponent(authorizePath(query))}`);
 
     const name = (await directory.nameOf(userId)) ?? userId;
     const callback = new URL(checked.redirectUri);
-    const hidden = Object.entries(req.query)
+    const hidden = Object.entries(query)
       .filter(([, v]) => v !== undefined)
       .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v!)}">`)
       .join("");
@@ -176,14 +210,16 @@ export function registerOAuthRoutes(
 
     scope.post<{ Body: AuthorizeQuery }>("/oauth/authorize", async (req, reply) => {
       requireSameOrigin(req, options.allowedOrigins);
-      const form = req.body ?? {};
+      const body = req.body ?? {};
+      const form = pickParams(body)!; // 表单解析时同名参数取最后一个,不会是数组
       const checked = checkRequest(form);
       if ("fatal" in checked) return page(reply, 400, errorBody(checked.fatal!));
       if ("error" in checked) return reply.redirect(withParams(checked.redirectUri, { error: checked.error, state: form.state }));
 
       const userId = await browserUser(req);
-      if (!userId) throw new UserError("unauthenticated", "登录已过期,请回到 agent 重新发起授权");
-      if (form.decision !== "allow") {
+      // 登录过期:登录后回到授权页再确认一次
+      if (!userId) return reply.redirect(`/login?next=${encodeURIComponent(authorizePath(form))}`);
+      if (body.decision !== "allow") {
         return reply.redirect(withParams(checked.redirectUri, { error: "access_denied", state: form.state }));
       }
 
@@ -194,6 +230,7 @@ export function registerOAuthRoutes(
         clientId: form.client_id!,
         client: checked.client,
         redirectUri: checked.redirectUri,
+        redirectUriGiven: form.redirect_uri !== undefined,
         challenge: checked.challenge,
         expiresAt: now() + CODE_TTL_MS,
       });
@@ -214,6 +251,7 @@ export function registerOAuthRoutes(
       if (form.client_id && form.client_id !== pending.clientId) {
         return oauthError(reply, "invalid_grant", "client_id 不一致");
       }
+      if (pending.redirectUriGiven && !form.redirect_uri) return oauthError(reply, "invalid_grant", "缺少 redirect_uri");
       if (form.redirect_uri && !sameRedirect(pending.redirectUri, form.redirect_uri)) {
         return oauthError(reply, "invalid_grant", "redirect_uri 不一致");
       }
@@ -221,10 +259,18 @@ export function registerOAuthRoutes(
         return oauthError(reply, "invalid_grant", "code_verifier 不对");
       }
 
-      const token = await auth.createToken(pending.userId, `${pending.client.name}(浏览器授权)`.slice(0, 60));
+      // 同一个 agent 重新授权(换了电脑、清了缓存)时,作废它以前领的令牌,免得永不过期的令牌越积越多
+      const label = `${pending.client.name}(浏览器授权)`.slice(0, 60);
+      const previous = (await auth.listTokens(pending.userId)).filter((t) => t.label === label && !t.revoked);
+      const token = await auth.createToken(pending.userId, label);
+      for (const old of previous) await auth.revokeToken(pending.userId, old.id);
       return reply.header("cache-control", "no-store").send({ access_token: token.token, token_type: "Bearer" });
     });
   });
+
+  return {
+    wwwAuthenticate: (req) => `Bearer resource_metadata="${requestOrigin(req)}/.well-known/oauth-protected-resource/mcp"`,
+  };
 }
 
 // ---- 工具函数 ----

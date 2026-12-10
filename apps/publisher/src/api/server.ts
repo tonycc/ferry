@@ -11,7 +11,7 @@ import type { CertificateManager } from "../setup/certificate-manager";
 import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
 import { registerAuthRoutes, type AuthRouteOptions } from "./auth-routes";
-import { registerOAuthRoutes, wwwAuthenticate } from "./oauth-routes";
+import { registerOAuthRoutes, type OAuthRoutes } from "./oauth-routes";
 import { registerConsole } from "./console";
 import { registerCertificateRoutes } from "./certificate-routes";
 import { registerUpdateRoutes } from "./update-routes";
@@ -56,7 +56,7 @@ export interface ServerOptions {
   consoleDir?: string;
   maxArchiveBytes: number;
   /** 密码登录和个人令牌;不传时只有开发用的请求头身份 */
-  auth?: { service: AuthService; directory: Directory; routes: AuthRouteOptions; organization?: Organization; dingtalk?: DingTalkSync; dingtalkSettings?: DingTalkSettings; oauth?: { publicUrl: string } };
+  auth?: { service: AuthService; directory: Directory; routes: AuthRouteOptions; organization?: Organization; dingtalk?: DingTalkSync; dingtalkSettings?: DingTalkSettings; oauth?: { publicUrl: string; trustedOrigins?: string[] } };
   /** 登录网关;不传时没有 /authz 和 /auth/app */
   gateway?: Gateway;
   /** 设置向导和未初始化模式;不传时视为已初始化(测试和旧的调用方式) */
@@ -142,12 +142,13 @@ export function buildServer(
   app.get("/", async (_req, reply) => reply.redirect("/console/"));
   registerConsole(app, options.consoleDir);
 
+  let oauth: OAuthRoutes | undefined;
   if (options.auth) {
     const { service: auth, directory, routes, organization, dingtalk, dingtalkSettings } = options.auth;
     registerAuthRoutes(app, auth, identity, directory, routes, options.gateway, organization, dingtalk, dingtalkSettings);
     // agent 的浏览器授权:配置里只写 /mcp 地址,不用手动填令牌
     if (options.auth.oauth) {
-      registerOAuthRoutes(app, auth, directory, { publicUrl: options.auth.oauth.publicUrl, allowedOrigins: routes.allowedOrigins });
+      oauth = registerOAuthRoutes(app, auth, directory, { ...options.auth.oauth, allowedOrigins: routes.allowedOrigins });
     }
   }
 
@@ -302,8 +303,8 @@ export function buildServer(
   app.post("/mcp", async (req, reply) => {
     const user = await identity(req, "mcp").catch((err: unknown) => {
       // 没带令牌或令牌无效:告诉 agent 去哪里找浏览器授权的入口(MCP 规范,RFC 9728)
-      if (options.auth?.oauth && err instanceof UserError && err.code === "unauthenticated") {
-        reply.header("www-authenticate", wwwAuthenticate(req));
+      if (oauth && err instanceof UserError && err.code === "unauthenticated") {
+        reply.header("www-authenticate", oauth.wwwAuthenticate(req));
       }
       throw err;
     });
