@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -127,6 +127,7 @@ describe("每天的定时备份(在本机用 bash 跑生成的脚本)", () => {
     await platform.dailyBackupDatabase("pg1", "2026-12-11");
     const file = join(root, "ledger-db-x1", "daily", "2026-12-11.sql.gz");
     expect(gunzipSync(readFileSync(file)).toString()).toBe("-- ledger dump\n");
+    expect(statSync(file).mode & 0o777).toBe(0o600);
     expect(scripts[0]).toContain("pg_dump -U app -d app");
     expect(scripts[0]).not.toContain("pw");
 
@@ -149,6 +150,7 @@ describe("每天的定时备份(在本机用 bash 跑生成的脚本)", () => {
     await platform.dailyBackupSelf({ day: "2026-12-11", container: "ferryc0ntainer", archiveDir: "/data/archives" });
     expect(gunzipSync(readFileSync(join(root, "_ferry-db", "daily", "2026-12-11.sql.gz"))).toString()).toBe("-- ferry dump\n");
     expect(readFileSync(join(root, "_ferry-archives", "daily", "2026-12-11.tar"), "utf8")).toBe("TAR");
+    expect(statSync(join(root, "_ferry-db", "daily", "2026-12-11.sql.gz")).mode & 0o777).toBe(0o600);
     expect(dockerCalls()).toContain("ps -q -f label=com.docker.compose.project=ferry-platform -f label=com.docker.compose.service=postgres");
     expect(dockerCalls()).toContain("exec ferryc0ntainer tar cf - -C /data/archives .");
 

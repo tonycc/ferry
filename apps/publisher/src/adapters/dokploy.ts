@@ -690,6 +690,8 @@ export class DokployPlatform implements DeployPlatform {
     const root = this.backupRoot;
     const script = [
       "set -euo pipefail",
+      // 备份里有员工的个人数据:只有 root 能读
+      "umask 077",
       "export LC_ALL=C",
       `mkdir -p ${root}`,
       "removed=0",
@@ -738,6 +740,8 @@ export class DokployPlatform implements DeployPlatform {
     const file = `${dir}/${day}.sql.gz`;
     const script = [
       "set -euo pipefail",
+      // 备份里有员工的个人数据:只有 root 能读
+      "umask 077",
       `if [ -s ${file} ]; then echo "这天已经备份过: ${file}"; exit 0; fi`,
       `mkdir -p ${dir}`,
       `trap 'rm -f ${file}.tmp' ERR`,
@@ -777,6 +781,8 @@ export class DokployPlatform implements DeployPlatform {
     const archiveFile = `${this.backupRoot}/_ferry-archives/daily/${day}.tar`;
     const script = [
       "set -euo pipefail",
+      // 备份里有员工的个人数据:只有 root 能读
+      "umask 077",
       `project=$(docker inspect -f '{{ index .Config.Labels "com.docker.compose.project" }}' ${container} 2>/dev/null || true)`,
       `if [ -z "$project" ]; then echo "找不到 Ferry 的容器 ${container},或者它不是用 docker compose 启动的"; exit 1; fi`,
       'case "$project" in *[!a-zA-Z0-9_.-]*) echo "docker compose 项目名不支持: $project"; exit 1;; esac',
