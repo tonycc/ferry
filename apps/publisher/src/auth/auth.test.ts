@@ -4,6 +4,7 @@ import { createFakeAdapters } from "../adapters/fake";
 import { AuditLog } from "../audit/log";
 import { MemoryAuditStore } from "../audit/store";
 import { buildServer } from "../api/server";
+import { createHash } from "node:crypto";
 import { createIdentity } from "../identity";
 import { Organization } from "../org/service";
 import type { OrgSnapshot } from "../org/snapshot";
@@ -535,7 +536,7 @@ async function server(options: { devAuth?: boolean; adminIds?: string[]; shared?
   const identity = createIdentity({ auth, directory, adminIds: new Set(options.adminIds), devAuth: options.devAuth ?? false, allowedOrigins });
   const app = buildServer(service, identity, {
     maxArchiveBytes: 1024 * 1024,
-    auth: { service: auth, directory, organization, routes: { allowedOrigins, secureCookie: false } },
+    auth: { service: auth, directory, organization, routes: { allowedOrigins, secureCookie: false }, oauth: { publicUrl: "http://ferry.test" } },
   });
   app.log.level = "silent";
   const ORIGIN = { origin: "http://ferry.test" };
@@ -836,3 +837,144 @@ describe("HTTP 入口的身份", () => {
   });
 });
 
+
+describe("MCP 的浏览器授权(OAuth)", () => {
+  const HOST = { host: "ferry.test" };
+  const FORM = { "content-type": "application/x-www-form-urlencoded" };
+  const REDIRECT = "http://localhost:43123/callback";
+  const verifier = "v".repeat(50);
+  const challenge = createHash("sha256").update(verifier).digest("base64url");
+
+  async function register(app: Awaited<ReturnType<typeof server>>["app"], redirectUris = [REDIRECT]) {
+    return app.inject({ method: "POST", url: "/oauth/register", headers: HOST, payload: { client_name: "Claude Code", redirect_uris: redirectUris } });
+  }
+
+  function authorizeQuery(clientId: string, extra: Record<string, string> = {}) {
+    return new URLSearchParams({
+      response_type: "code",
+      client_id: clientId,
+      redirect_uri: REDIRECT,
+      code_challenge: challenge,
+      code_challenge_method: "S256",
+      state: "st-1",
+      ...extra,
+    }).toString();
+  }
+
+  it("没带令牌时 /mcp 返回 401,并指向授权元数据", async () => {
+    const { app } = await server();
+    const res = await app.inject({ method: "POST", url: "/mcp", headers: { ...MCP_HEADERS, ...HOST }, payload: toolsList });
+    expect(res.statusCode).toBe(401);
+    expect(res.headers["www-authenticate"]).toBe('Bearer resource_metadata="http://ferry.test/.well-known/oauth-protected-resource/mcp"');
+
+    const resource = (await app.inject({ method: "GET", url: "/.well-known/oauth-protected-resource/mcp", headers: HOST })).json();
+    expect(resource).toMatchObject({ resource: "http://ferry.test/mcp", authorization_servers: ["http://ferry.test"] });
+    const meta = (await app.inject({ method: "GET", url: "/.well-known/oauth-authorization-server", headers: HOST })).json();
+    expect(meta).toMatchObject({
+      issuer: "http://ferry.test",
+      authorization_endpoint: "http://ferry.test/oauth/authorize",
+      token_endpoint: "http://ferry.test/oauth/token",
+      registration_endpoint: "http://ferry.test/oauth/register",
+      code_challenge_methods_supported: ["S256"],
+    });
+  });
+
+  it("注册、登录、允许、换令牌:拿到的令牌能调 MCP,在个人令牌页能看到和作废", async () => {
+    const { app, login, ORIGIN } = await server();
+    const reg = await register(app);
+    expect(reg.statusCode).toBe(201);
+    const clientId = reg.json().client_id as string;
+
+    // 没登录:先去登录页,登录后回到授权页
+    const query = authorizeQuery(clientId);
+    const anon = await app.inject({ method: "GET", url: `/oauth/authorize?${query}`, headers: HOST });
+    expect(anon.statusCode).toBe(302);
+    expect(anon.headers.location).toBe(`/login?next=${encodeURIComponent(`/oauth/authorize?${query}`)}`);
+
+    const cookie = await login();
+    const consent = await app.inject({ method: "GET", url: `/oauth/authorize?${query}`, headers: { ...HOST, cookie } });
+    expect(consent.statusCode).toBe(200);
+    expect(consent.body).toContain("授权 Claude Code");
+    expect(consent.body).toContain("Alice");
+    expect(consent.headers["x-frame-options"]).toBe("DENY");
+
+    const allow = await app.inject({ method: "POST", url: "/oauth/authorize", headers: { ...HOST, ...FORM, ...ORIGIN, cookie }, payload: `${query}&decision=allow` });
+    expect(allow.statusCode).toBe(302);
+    const back = new URL(String(allow.headers.location));
+    expect(`${back.origin}${back.pathname}`).toBe(REDIRECT);
+    expect(back.searchParams.get("state")).toBe("st-1");
+    const code = back.searchParams.get("code")!;
+
+    const exchange = (v: string) =>
+      app.inject({
+        method: "POST",
+        url: "/oauth/token",
+        headers: { ...HOST, ...FORM },
+        payload: new URLSearchParams({ grant_type: "authorization_code", code, code_verifier: v, client_id: clientId, redirect_uri: REDIRECT }).toString(),
+      });
+    const token = await exchange(verifier);
+    expect(token.statusCode).toBe(200);
+    expect(token.json()).toMatchObject({ token_type: "Bearer" });
+    const accessToken = token.json().access_token as string;
+    expect(accessToken.startsWith(TOKEN_PREFIX)).toBe(true);
+
+    // 授权码只能用一次
+    expect((await exchange(verifier)).json()).toMatchObject({ error: "invalid_grant" });
+
+    const authorization = `Bearer ${accessToken}`;
+    const mcp = await app.inject({ method: "POST", url: "/mcp", headers: { ...MCP_HEADERS, authorization }, payload: toolsList });
+    expect(mcp.statusCode).toBe(200);
+
+    const tokens = (await app.inject({ method: "GET", url: "/api/tokens", headers: { cookie } })).json();
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0].label).toBe("Claude Code(浏览器授权)");
+    await app.inject({ method: "POST", url: `/api/tokens/${tokens[0].id}/revoke`, headers: { cookie, ...ORIGIN } });
+    const revoked = await app.inject({ method: "POST", url: "/mcp", headers: { ...MCP_HEADERS, authorization }, payload: toolsList });
+    expect(revoked.statusCode).toBe(401);
+  });
+
+  it("回调端口每次不同也认;code_verifier 不对换不到令牌", async () => {
+    const { app, login, ORIGIN } = await server();
+    const clientId = (await register(app)).json().client_id as string;
+    const cookie = await login();
+    const query = authorizeQuery(clientId, { redirect_uri: "http://localhost:50000/callback" });
+    const allow = await app.inject({ method: "POST", url: "/oauth/authorize", headers: { ...HOST, ...FORM, ...ORIGIN, cookie }, payload: `${query}&decision=allow` });
+    const back = new URL(String(allow.headers.location));
+    expect(back.port).toBe("50000");
+    const wrong = await app.inject({
+      method: "POST",
+      url: "/oauth/token",
+      headers: { ...HOST, ...FORM },
+      payload: new URLSearchParams({ grant_type: "authorization_code", code: back.searchParams.get("code")!, code_verifier: "x".repeat(50) }).toString(),
+    });
+    expect(wrong.statusCode).toBe(400);
+    expect(wrong.json()).toMatchObject({ error: "invalid_grant" });
+  });
+
+  it("只接受回调到本机;回调地址对不上时不跳转;点取消返回 access_denied;别处伪造的表单被拒绝", async () => {
+    const { app, login, ORIGIN } = await server();
+    expect((await register(app, ["https://evil.example/cb"])).statusCode).toBe(400);
+    const clientId = (await register(app)).json().client_id as string;
+    const cookie = await login();
+
+    const mismatch = await app.inject({
+      method: "GET",
+      url: `/oauth/authorize?${authorizeQuery(clientId, { redirect_uri: "http://localhost:1/other" })}`,
+      headers: { ...HOST, cookie },
+    });
+    expect(mismatch.statusCode).toBe(400);
+    expect(mismatch.headers.location).toBeUndefined();
+
+    const query = authorizeQuery(clientId);
+    const deny = await app.inject({ method: "POST", url: "/oauth/authorize", headers: { ...HOST, ...FORM, ...ORIGIN, cookie }, payload: `${query}&decision=deny` });
+    expect(new URL(String(deny.headers.location)).searchParams.get("error")).toBe("access_denied");
+
+    const forged = await app.inject({
+      method: "POST",
+      url: "/oauth/authorize",
+      headers: { ...HOST, ...FORM, origin: "http://evil.apps.test", cookie },
+      payload: `${query}&decision=allow`,
+    });
+    expect(forged.statusCode).toBe(403);
+  });
+});

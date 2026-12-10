@@ -82,7 +82,7 @@ export function createIdentity(options: IdentityOptions): IdentityResolver {
 
     const dev = await devUser(req.headers);
     if (dev) return dev;
-    throw unauthenticated(channel === "mcp" ? "需要个人令牌:在 Ferry 网页上登录后生成,配进 agent 的 Authorization 请求头" : "需要先登录");
+    throw unauthenticated(channel === "mcp" ? "需要授权:在 agent 里完成浏览器授权,或在 Ferry 网页上生成个人令牌配进 Authorization 请求头" : "需要先登录");
   };
 }
 

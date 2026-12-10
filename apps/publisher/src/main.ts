@@ -333,6 +333,7 @@ const server = buildServer(service, identity, {
     dingtalk,
     dingtalkSettings,
     routes: { allowedOrigins, secureCookie: publicUrl.protocol === "https:" },
+    oauth: { publicUrl: ferryUrl },
   },
   hosts: {
     publicUrl: instance.publicUrl,
