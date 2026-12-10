@@ -559,11 +559,8 @@ export class PostgresStore implements Store {
   }
 
   async pruneAccessDays(beforeDay: string) {
-    const deleted = await this.db
-      .delete(schema.appAccessDays)
-      .where(sql`${schema.appAccessDays.day} < ${beforeDay}::date`)
-      .returning({ appName: schema.appAccessDays.appName });
-    return deleted.length;
+    const result = await this.db.delete(schema.appAccessDays).where(sql`${schema.appAccessDays.day} < ${beforeDay}::date`);
+    return result.count;
   }
 }
 

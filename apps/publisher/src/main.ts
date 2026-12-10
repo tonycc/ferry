@@ -44,6 +44,7 @@ import { CertificateManager } from "./setup/certificate-manager";
 import { SelfCheck } from "./setup/selfcheck";
 import { servedCertificate } from "./setup/served";
 import { SetupWizard } from "./setup/wizard";
+import { createShutdown, exitOnSignals } from "./shutdown";
 import { describeDatabase, formatStartupSummary, prettyLogStream, StartupNotices, useColor } from "./terminal";
 import { resolveRuntimeVersion, UpdateChecker } from "./update/checker";
 
@@ -84,21 +85,8 @@ if (config.DATABASE_URL) {
   store = new MemoryStore();
 }
 
-// 应用的访问记录(任务 2.14):登录网关放行时只记在内存里,每分钟写一次库;Ferry 退出前再写一次
+// 应用的访问记录(任务 2.14):登录网关放行时只记在内存里,每分钟写一次库;Ferry 退出前再写一次(见下面的 shutdown)
 const access = new AccessLog(store);
-let shuttingDown = false;
-/** 把还没写库的访问记录写进去,最多等 3 秒(Docker 停容器时只给 10 秒) */
-async function flushAccess(): Promise<void> {
-  const timeout = new Promise<void>((resolve) => setTimeout(resolve, 3000).unref());
-  await Promise.race([access.flush(), timeout]).catch((err: Error) => console.error(`写入访问记录失败: ${err.message}`));
-}
-for (const signal of ["SIGTERM", "SIGINT"] as const) {
-  process.once(signal, () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    void flushAccess().finally(() => process.exit(signal === "SIGINT" ? 130 : 143));
-  });
-}
 setInterval(() => {
   void access.flush().catch((err: Error) => console.error(`写入访问记录失败(下一分钟重试): ${err.message}`));
 }, 60_000).unref();
@@ -306,7 +294,7 @@ const identity = createIdentity({ auth, directory, adminIds, devAuth: config.DEV
 /** 按新的地址配置重启:先把响应发出去再退出,容器里由 Docker 的 restart: unless-stopped 拉起来 */
 function restart(reason: string): void {
   console.warn(`${reason},Ferry 退出以按新配置启动(本机 tsx watch 不会自动拉起,要手动重启)`);
-  setTimeout(() => void flushAccess().finally(() => process.exit(0)), 500).unref();
+  setTimeout(() => void shutdown(0), 500).unref();
 }
 
 // 控制台的“证书”页:有正式地址时才有。Traefik 实际出示的证书只在接了 Dokploy 时能读
@@ -402,6 +390,14 @@ const server = buildServer(service, identity, {
         }),
   },
 });
+// 退出前先停止接受新请求,再把访问记录写库
+const shutdown = createShutdown({
+  close: () => server.close(),
+  flush: () => access.flush(),
+  exit: (code) => process.exit(code),
+  log: (m) => server.log.error(m),
+});
+exitOnSignals(shutdown);
 await server.listen({ port: config.PORT, host: config.HOST });
 
 // 写入登录网关的 Traefik 配置,并让已有应用的域名都挂上网关。失败只记日志并定时重试,不让 Ferry 退出

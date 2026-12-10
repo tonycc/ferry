@@ -11,16 +11,19 @@ export const ACCESS_TIME_ZONE = "Asia/Shanghai";
 /** 按天的访问记录保留多久 */
 export const ACCESS_RETENTION_DAYS = 180;
 
-const dayFormat = new Intl.DateTimeFormat("en-CA", {
+const dayFormat = new Intl.DateTimeFormat("en-US", {
   timeZone: ACCESS_TIME_ZONE,
   year: "numeric",
   month: "2-digit",
   day: "2-digit",
+  numberingSystem: "latn",
 });
 
-/** 某个时刻在北京时间是哪一天,格式 YYYY-MM-DD */
+/** 某个时刻在北京时间是哪一天,格式 YYYY-MM-DD(自己拼年月日,不依赖区域设置的日期格式) */
 export function accessDay(at: Date): string {
-  return dayFormat.format(at);
+  const parts = dayFormat.formatToParts(at);
+  const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value;
+  return `${part("year")}-${part("month")}-${part("day")}`;
 }
 
 /** 某人某天访问过某个应用 */

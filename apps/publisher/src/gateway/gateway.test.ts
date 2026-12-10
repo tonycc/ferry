@@ -13,7 +13,7 @@ import { APP_COOKIE, Gateway, safePath } from "./gateway";
 
 const FERRY = "http://ferry.test";
 
-async function setup() {
+async function setup(options: { onAllowed?: (appName: string, userId: string) => void } = {}) {
   const directory = new MemoryDirectory();
   directory.replace({
     departments: [
@@ -46,7 +46,7 @@ async function setup() {
     ticketTtlMs: 60_000,
     now: () => now,
     sessionEpoch: (userId) => auth.sessionEpoch(userId),
-    onAllowed: (appName, userId) => allowed.push([appName, userId]),
+    onAllowed: options.onAllowed ?? ((appName, userId) => allowed.push([appName, userId])),
   });
   const allowedOrigins = new Set([FERRY]);
   const identity = createIdentity({ auth, directory, adminIds: new Set(), devAuth: false, allowedOrigins });
@@ -257,6 +257,8 @@ describe("登录网关", () => {
     const token = gateway.healthToken("ledger.apps.test");
     expect((await authz("ledger.apps.test", "/healthz", { "x-ferry-health": token })).statusCode).toBe(200);
     expect((await authz("ledger.apps.test", "/")).statusCode).toBe(302);
+    const bobCrm = await visit("A002", "crm.apps.test");
+    expect((await authz("crm.apps.test", "/", { cookie: bobCrm })).statusCode).toBe(403);
     const bob = await visit("A002");
     const carol = await visit("B001");
     expect((await authz("ledger.apps.test", "/", { cookie: carol })).statusCode).toBe(403);
@@ -268,6 +270,20 @@ describe("登录网关", () => {
     await store.setAppDisabled("ledger", { by: "admin", at: new Date() });
     expect((await authz("ledger.apps.test", "/", { cookie: bob })).statusCode).toBe(403);
     expect(allowed).toHaveLength(1);
+  });
+
+  it("记访问出错不影响放行", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { authz, addApp, visit } = await setup({
+      onAllowed: () => {
+        throw new Error("boom");
+      },
+    });
+    await addApp("ledger");
+    const bob = await visit("A002");
+    expect((await authz("ledger.apps.test", "/", { cookie: bob })).statusCode).toBe(200);
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
   });
 
   it("同名 cookie 有多个时逐个检查:别的应用往上级域名塞的假 cookie 不会造成反复跳转", async () => {

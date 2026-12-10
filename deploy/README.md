@@ -359,7 +359,7 @@ docker compose up -d ferry
 
 **备份 Ferry 自己的数据**(3.4 只管员工应用的数据库,这里是 Ferry 的):
 
-- 数据库(应用记录、发布历史、密码哈希、审计日志):
+- 数据库(应用记录、发布历史、密码哈希、审计日志、访问记录):
 
   ```bash
   docker compose exec -T postgres pg_dump -U ferry -d ferry | gzip > ferry-$(date +%F).sql.gz
@@ -378,6 +378,8 @@ docker compose up -d ferry
 - `.env`:里面的 `SECRETS_KEY` 丢了无法补救。
 
 建议每天定时备份数据库,存到另一台机器上。
+
+数据库里有员工的个人数据:手机号、密码哈希、审计日志,以及谁哪天打开过哪个应用(访问记录,保留 180 天,过期自动删除)。备份文件也要按这类数据保管。
 
 ## 还没在企业环境验证的
 
