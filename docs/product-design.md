@@ -310,10 +310,10 @@ MCP 只认请求头里的令牌,不认登录 cookie。
 只需要在请求头 `Authorization: Bearer <令牌>` 里带上 Ferry 签发的令牌,Ferry 用令牌查出对应的人(如 `dingtalk:123`),
 所属部门从组织架构查询。令牌有两种拿法:
 
-**浏览器授权(推荐)**:支持 MCP 授权(OAuth 2.1)的 agent,如 Claude Code、WorkBuddy。
+**浏览器授权(推荐)**:支持 MCP 授权(OAuth 2.1)的 agent。已实测 WorkBuddy;Claude Code 也支持,未实测。
 
 1. 员工把 Ferry 的 MCP 地址加进 agent,不用填令牌。
-2. agent 发现需要授权,打开 Ferry 授权页;员工用手机号和密码登录,点“允许”。
+2. agent 打开 Ferry 授权页(WorkBuddy 要在 MCP 设置里点一下授权按钮);员工用手机号和密码登录,点“允许”。
 3. agent 拿到访问令牌(1 小时)和刷新令牌(30 天),到期后自己续期,员工无感;连续 30 天没用才要重新授权。
 
 - 每次授权在个人令牌页上是一行,员工可以作废;同一个 agent 重新授权时,以前的授权作废。
