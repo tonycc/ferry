@@ -42,6 +42,8 @@ export interface AccessStore {
   lastAccess(): Promise<Map<string, Date>>;
   /** 删掉 beforeDay(YYYY-MM-DD)之前的按天记录,返回删掉的行数 */
   pruneAccessDays(beforeDay: string): Promise<number>;
+  /** fromDay 到 toDay(含两头)之间,每个应用有人访问过的日期;同一应用同一天只出现一次(运营分析算活跃度用) */
+  listAccessAppDays(fromDay: string, toDay: string): Promise<{ appName: string; day: string }[]>;
 }
 
 export class AccessLog {

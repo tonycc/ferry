@@ -50,6 +50,61 @@ describe.each(storeCases("ferry_test_store"))("存储契约:$name", (c) => {
   });
   afterAll(() => c.close());
 
+  describe("运营分析读发布记录", () => {
+    it("按应用、创建先后列出全部发布,只有统计要用的字段", async () => {
+      const store = storeCase.create();
+      await store.createApp(newApp());
+      await store.createApp(newApp({ name: "atlas", host: "atlas.apps.test" }));
+      const failed = newRelease({
+        id: "00000000-0000-4000-8000-000000000002",
+        state: "FAILED_FIXABLE",
+        error: { stage: "BUILDING", type: "build_failed", message: "构建失败", logs: "很长的日志", hint: "修复提示" },
+        history: [
+          { state: "PENDING", at: at("2026-11-16T08:00:01.000Z") },
+          { state: "FAILED_FIXABLE", at: at("2026-11-16T08:02:00.000Z") },
+        ],
+      });
+      const later = newRelease({
+        id: "00000000-0000-4000-8000-000000000003",
+        version: "v2",
+        state: "LIVE",
+        createdAt: at("2026-11-16T09:00:00.000Z"),
+        history: [{ state: "LIVE", at: at("2026-11-16T09:03:00.000Z") }],
+      });
+      const other = newRelease({ id: "00000000-0000-4000-8000-000000000004", appName: "atlas", kind: "rollback", state: "LIVE" });
+      for (const r of [later, other, failed]) await store.saveRelease(r);
+
+      const facts = await store.listReleaseFacts(at("2026-01-01T00:00:00.000Z"), 20);
+      expect(facts.map((f) => [f.appName, f.version])).toEqual([
+        ["atlas", "v1"],
+        ["ledger", "v1"],
+        ["ledger", "v2"],
+      ]);
+      expect(facts[1]).toEqual({
+        id: failed.id,
+        kind: "publish",
+        appName: "ledger",
+        ownerId: "dingtalk:alice",
+        version: "v1",
+        state: "FAILED_FIXABLE",
+        error: { stage: "BUILDING", type: "build_failed", message: "构建失败" },
+        history: failed.history,
+        createdAt: failed.createdAt,
+      });
+      expect(facts[0]!.kind).toBe("rollback");
+      expect(facts[2]!.error).toBeUndefined();
+
+      // 只要 since 以后的,加上每个应用之前最近 lookback 次发布(不含回滚)
+      const later2 = newRelease({ id: "00000000-0000-4000-8000-000000000005", version: "v3", state: "LIVE", createdAt: at("2026-11-17T09:00:00.000Z") });
+      await store.saveRelease(later2);
+      const bounded = await store.listReleaseFacts(at("2026-11-17T00:00:00.000Z"), 1);
+      expect(bounded.map((f) => [f.appName, f.version])).toEqual([
+        ["ledger", "v2"],
+        ["ledger", "v3"],
+      ]);
+    });
+  });
+
   describe("应用", () => {
     it("可选字段为空时原样读回,不存在的应用返回 undefined", async () => {
       const store = storeCase.create();

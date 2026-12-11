@@ -15,7 +15,8 @@ import { secretNameProblem } from "@ferry/manifest/secrets";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, type AppDetail, type AudienceInput, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
+import { api, type AppDetail, type AudienceInput, type ReleaseDetail, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
+import { me } from "../session";
 import AudienceEditor from "../components/AudienceEditor.vue";
 import { copyText } from "../clipboard";
 import AppAvatar from "../components/AppAvatar.vue";
@@ -113,6 +114,8 @@ watch(releaseTotal, (next, prev) => {
 const running = computed(() => app.value?.releases.some((r) => !r.done) ?? false);
 /** false:下级员工的应用。只能查看、调整可见范围;回滚、下线、日志、密钥只有负责人本人能操作 */
 const isOwner = computed(() => app.value?.isOwner ?? false);
+/** 失败日志:负责人能看;平台管理员也能看(从运营分析的接口取,只在网页上) */
+const canSeeLogs = computed(() => isOwner.value || !!me.value?.isAdmin);
 const canRollback = computed(() => isOwner.value && !!app.value && app.value.live && !app.value.disabled && !app.value.unpublished && !running.value);
 const canUnpublish = computed(() => isOwner.value && !!app.value && !app.value.unpublished && !running.value);
 /**
@@ -386,9 +389,11 @@ async function unpublish() {
 }
 
 async function expand(row: ReleaseSummary) {
-  if (!row.error || row.releaseId in releaseLogs.value || !isOwner.value) return;
+  if (!row.error || row.releaseId in releaseLogs.value || !canSeeLogs.value) return;
   try {
-    const view = await api.get<ReleaseView>(`/api/releases/${row.releaseId}`);
+    const view = isOwner.value
+      ? await api.get<ReleaseView>(`/api/releases/${row.releaseId}`)
+      : await api.get<ReleaseDetail>(`/api/admin/analytics/releases/${row.releaseId}`);
     if (!disposed) releaseLogs.value[row.releaseId] = view.error?.logs || "(没有日志)";
   } catch (err) {
     if (!disposed) releaseLogs.value[row.releaseId] = (err as Error).message;
@@ -719,7 +724,7 @@ onBeforeUnmount(() => {
                           复制报错给 Agent 修复
                         </el-button>
                       </div>
-                      <div v-if="isOwner" class="terminal-box">
+                      <div v-if="canSeeLogs" class="terminal-box">
                         <div class="terminal-header">
                           <span class="terminal-dots"><i /><i /><i /></span>
                           <span>失败日志</span>

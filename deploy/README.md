@@ -327,6 +327,18 @@ docker compose logs ferry
 docker compose logs -f ferry | grep '告警'
 ```
 
+**接入日志系统**:Ferry 不存储、不检索原始文本日志。发布指标和失败分析看控制台的“平台运维 → 运营分析”;
+要按关键字搜日志、长期保存或按日志告警,由管理员把这台服务器的容器日志手动接入企业现有的日志系统(Ferry 和安装命令不会去配置它)。
+
+- 要采集的日志都是容器的标准输出,Docker 用 json-file 写在本机:
+  Ferry(容器标签 `com.docker.compose.project=ferry-platform`、`com.docker.compose.service=ferry`)、
+  员工应用(Dokploy 用 Docker Swarm 运行,容器标签 `com.docker.swarm.service.name` 是应用在 Dokploy 上的名字)、Dokploy 自己的容器。
+- Ferry 的日志一行一条 JSON:`level`(30 信息、40 警告、50 错误)、`time`(毫秒时间戳)、`msg`、`reqId`。
+  日志系统里按 JSON 解析;给管理员的告警是 `msg` 里带“告警”的那几条。
+- 阿里云 SLS:按阿里云文档在这台服务器上装采集器(LoongCollector 或 Logtail),采集方式选“容器标准输出”,用上面的标签筛选容器。
+- Loki:在这台服务器上运行 Grafana Alloy(或 Promtail),用 Docker 服务发现读取容器日志,同样按标签筛选并加成 Loki 的标签。
+- 采集器只读日志,不影响 Ferry 本机的日志轮转(50MB × 10 份)。
+
 **人员和部门**:在控制台“人员”“部门”页维护,改了立即生效。员工离职时在“人员”页标记离职(立即不能登录、令牌失效),
 他负责的应用照常运行,不需要的在“管理全部应用”里停用或删除。所有管理员都被取消或离职时,用 `./set-password.sh <手机号> --name <姓名>` 重新设一位。
 

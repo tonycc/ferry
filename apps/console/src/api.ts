@@ -375,3 +375,90 @@ export interface UpdateStatus {
   checkedAt?: string;
   error?: string;
 }
+
+/** 运营分析(任务 2.14):失败分到的阶段 */
+export type FailureStage = "build" | "migration" | "healthcheck" | "platform" | "ferry";
+
+export interface MetricValues {
+  success: { rate: number | null; ok: number; total: number };
+  fix: { rate: number | null; fixed: number; total: number };
+  duration: { medianMs: number | null; p90Ms: number | null; count: number };
+  manual: { per100: number | null; count: number; releases: number };
+  active: { rate: number | null; active: number; total: number };
+}
+
+export interface AnalyticsOverview {
+  from: string;
+  to: string;
+  grain: "week" | "month";
+  releases: number;
+  failures: number;
+  metrics: MetricValues;
+  previous: MetricValues;
+  previousFrom: string;
+  previousTo: string;
+  trend: {
+    start: string;
+    end: string;
+    label: string;
+    success: number | null;
+    fix: number | null;
+    durationMedianMs: number | null;
+    manualPer100: number | null;
+    active: number | null;
+  }[];
+  stages: { stage: FailureStage; label: string; count: number }[];
+  reasons: { key: string; label: string; type: string; stage: FailureStage; stageLabel: string; count: number }[];
+  /** 活跃度用到的访问记录有一部分超过保留期(180 天)已被清理 */
+  activeIncomplete: boolean;
+  apps: string[];
+  owners: { id: string; name: string }[];
+}
+
+/** 失败的发布在它那一轮里后来怎样了 */
+export type FailureOutcome =
+  | { kind: "fixed"; attempt: number }
+  | { kind: "capped" }
+  | { kind: "no_retry" }
+  | { kind: "stopped" }
+  | { kind: "running" };
+
+export interface FailedRelease {
+  releaseId: string;
+  app: string;
+  ownerId: string;
+  ownerName: string;
+  version: string;
+  createdAt: string;
+  type: string;
+  message: string;
+  reason: string;
+  reasonLabel: string;
+  stage: FailureStage;
+  stageLabel: string;
+  attempt: number;
+  outcome: FailureOutcome;
+}
+
+export interface ReleaseDetail {
+  releaseId: string;
+  kind: "publish" | "rollback";
+  app: string;
+  ownerId: string;
+  ownerName: string;
+  version: string;
+  state: ReleaseState;
+  createdAt: string;
+  history: { state: ReleaseState; at: string }[];
+  error?: {
+    stage: ReleaseState;
+    type: string;
+    message: string;
+    hint?: string;
+    logs?: string;
+    reason: string;
+    reasonLabel: string;
+    failureStage: FailureStage;
+    failureStageLabel: string;
+  };
+}
