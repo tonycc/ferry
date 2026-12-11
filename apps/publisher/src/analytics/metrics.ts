@@ -142,6 +142,17 @@ export function dayOf(at: Date): string {
   return chinaTime(at).day;
 }
 
+/** 每次发布是北京时间哪一天:一次统计里每个时间段都要看一遍,按时区换算较慢,算一次记住 */
+const releaseDays = new WeakMap<ReleaseFact, string>();
+function releaseDay(release: ReleaseFact): string {
+  let day = releaseDays.get(release);
+  if (day === undefined) {
+    day = dayOf(release.createdAt);
+    releaseDays.set(release, day);
+  }
+  return day;
+}
+
 function addDays(day: string, days: number): string {
   return daysBefore(day, -days);
 }
@@ -240,7 +251,7 @@ function metricsFor(data: Prepared, from: string, to: string): MetricValues {
   let fixTotal = 0;
   for (const run of data.runs) {
     const first = run.releases[0]!;
-    if (!inRange(dayOf(first.createdAt), from, to) || !isTerminal(first.state) || ignored(first)) continue;
+    if (!inRange(releaseDay(first), from, to) || !isTerminal(first.state) || ignored(first)) continue;
     successTotal++;
     if (first.state === "LIVE") {
       successOk++;
@@ -256,7 +267,7 @@ function metricsFor(data: Prepared, from: string, to: string): MetricValues {
   let releases = 0;
   let cappedCount = 0;
   for (const r of data.releases) {
-    if (!isTerminal(r.state) || ignored(r) || !inRange(dayOf(r.createdAt), from, to)) continue;
+    if (!isTerminal(r.state) || ignored(r) || !inRange(releaseDay(r), from, to)) continue;
     releases++;
     if (capped(r)) cappedCount++;
     const live = r.state === "LIVE" ? liveAt(r) : undefined;
@@ -323,7 +334,7 @@ export function computeAnalytics(input: {
   let releases = 0;
   let failures = 0;
   for (const r of data.releases) {
-    if (!isTerminal(r.state) || ignored(r) || !inRange(dayOf(r.createdAt), from, to)) continue;
+    if (!isTerminal(r.state) || ignored(r) || !inRange(releaseDay(r), from, to)) continue;
     releases++;
     if (!failed(r)) continue;
     failures++;
@@ -373,7 +384,7 @@ export function listFailedReleases(input: {
   const result: FailedRelease[] = [];
   for (const run of runsOf(input.releases)) {
     run.releases.forEach((r, index) => {
-      if (!failed(r) || !matches(filter, r.appName, r.ownerId) || !inRange(dayOf(r.createdAt), input.from, input.to)) return;
+      if (!failed(r) || !matches(filter, r.appName, r.ownerId) || !inRange(releaseDay(r), input.from, input.to)) return;
       const { type, message } = r.error!;
       const reason = failureReason(type, message);
       const stage = failureStage(type);

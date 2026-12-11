@@ -58,7 +58,12 @@ async function load() {
   }
 }
 
-watch(filters, () => void load(), { immediate: true, deep: true });
+// 只在时间段、筛选和粒度变了时重新读;点指标卡片只改 metric,不用重新读
+watch(
+  () => JSON.stringify(filters.value),
+  () => void load(),
+  { immediate: true },
+);
 
 const tiles = computed(() => {
   const d = data.value;

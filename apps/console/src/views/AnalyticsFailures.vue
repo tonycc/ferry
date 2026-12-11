@@ -77,7 +77,11 @@ async function select(id: string | undefined) {
   }
 }
 
-watch(filters, () => void load(), { immediate: true, deep: true });
+watch(
+  () => JSON.stringify(filters.value),
+  () => void load(),
+  { immediate: true },
+);
 
 /** 每一步花了多久:到下一步开始为止;最后一项是结束时的状态 */
 const steps = computed(() => {
