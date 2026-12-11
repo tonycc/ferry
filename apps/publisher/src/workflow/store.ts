@@ -183,9 +183,11 @@ export interface Store extends AccessStore {
   /** 还没有结束的发布,按创建时间从旧到新(服务重启后继续执行用) */
   listUnfinishedReleases(): Promise<ReleaseRecord[]>;
   /**
-   * 全部应用的全部发布,按应用、创建先后排列;只有运营分析(任务 2.14)用到的字段,不含代码包说明、日志和修复提示
+   * 运营分析(任务 2.14)用的发布记录,按应用、创建先后排列:since 及以后创建的全部发布,
+   * 加上每个应用在 since 之前最近的 lookback 次发布(publish)——用来判断 since 之后的发布和之前的是不是同一轮。
+   * 只有统计用到的字段,不含代码包说明、日志和修复提示
    */
-  listReleaseFacts(): Promise<ReleaseFact[]>;
+  listReleaseFacts(since: Date, lookback: number): Promise<ReleaseFact[]>;
 
   /** 订阅应用或发布单的变更通知(供网关内存缓存失效用) */
   subscribe?(listener: (mutation: StoreMutation) => void): () => void;
@@ -415,10 +417,13 @@ export class MemoryStore implements Store {
     return [...seen.values()];
   }
 
-  async listReleaseFacts() {
+  async listReleaseFacts(since: Date, lookback: number) {
     const apps = [...new Set([...this.releases.values()].map((r) => r.appName))].sort();
-    return apps.flatMap((appName) =>
-      this.orderedReleases(appName, "asc").map((r) => ({
+    return apps.flatMap((appName) => {
+      const ordered = this.orderedReleases(appName, "asc");
+      const before = ordered.filter((r) => r.createdAt < since && r.kind === "publish");
+      const keep = new Set([...before.slice(Math.max(0, before.length - lookback)), ...ordered.filter((r) => r.createdAt >= since)]);
+      return ordered.filter((r) => keep.has(r)).map((r) => ({
         id: r.id,
         kind: r.kind,
         appName: r.appName,
@@ -428,8 +433,8 @@ export class MemoryStore implements Store {
         ...(r.error ? { error: { stage: r.error.stage, type: r.error.type, message: r.error.message } } : {}),
         history: r.history.map((h) => ({ state: h.state, at: new Date(h.at) })),
         createdAt: new Date(r.createdAt),
-      })),
-    );
+      }));
+    });
   }
 
   async pruneAccessDays(beforeDay: string) {

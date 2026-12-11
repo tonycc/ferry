@@ -8,7 +8,8 @@
  *   一轮按它的第一次发布的日期归到时间段。
  * - 发布成功率:一轮里第一次发布就上线的比例。
  * - 自动修复率:第一次发布因员工代码失败(构建、迁移、健康检查)的轮次里,最后上线了的比例。
- *   agent 最多重试到 MAX_FIX_ATTEMPTS(默认 3 次)。还没重试的也算没修好。
+ *   agent 最多重试到 MAX_FIX_ATTEMPTS(默认 3 次)。还在进行、或最后一次失败不到一天(agent 可能还会重试)的轮次先不算;
+ *   超过一天没有再发布的算没修好。
  * - 发布耗时:上线了的发布从创建到上线的时间,取中位数和 90 分位。
  * - 人工介入量:每 100 次发布里连续失败到上限、要管理员处理的次数。
  * - 活跃度:时间段最后一天往前 30 天内有人访问过的应用,占这一天已经创建、现在在线的应用的比例。
@@ -136,6 +137,8 @@ interface Run {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
+/** 一轮最后一次是可修复的失败,过了这么久还没再发布,才算 agent 放弃了 */
+export const RETRY_WAIT_MS = DAY_MS;
 
 /** 某个时刻在北京时间是哪一天 */
 export function dayOf(at: Date): string {
@@ -244,7 +247,14 @@ function prepare(releases: ReleaseFact[], apps: AppFact[], access: AccessFact[],
   };
 }
 
-function metricsFor(data: Prepared, from: string, to: string): MetricValues {
+/** 这一轮还没有结果:最后一次发布还在进行,或者是可修复的失败、agent 可能还会重试 */
+function awaitingRetry(run: Run, now: Date): boolean {
+  const last = run.releases[run.releases.length - 1]!;
+  if (!isTerminal(last.state)) return true;
+  return continuesFixRun(last.state) && now.getTime() - last.createdAt.getTime() < RETRY_WAIT_MS;
+}
+
+function metricsFor(data: Prepared, from: string, to: string, now: Date): MetricValues {
   let successOk = 0;
   let successTotal = 0;
   let fixed = 0;
@@ -257,7 +267,7 @@ function metricsFor(data: Prepared, from: string, to: string): MetricValues {
       successOk++;
       continue;
     }
-    if (first.error && isCodeStage(failureStage(first.error.type))) {
+    if (first.error && isCodeStage(failureStage(first.error.type)) && !awaitingRetry(run, now)) {
       fixTotal++;
       if (run.releases.some((r) => r.state === "LIVE")) fixed++;
     }
@@ -322,8 +332,11 @@ export function computeAnalytics(input: {
   to: string;
   grain: Grain;
   filter?: AnalyticsFilter;
+  /** 现在的时间,判断一轮是不是还在等 agent 重试;不传时是当前时间 */
+  now?: Date;
 }): AnalyticsResult {
   const { from, to, grain } = input;
+  const now = input.now ?? new Date();
   const data = prepare(input.releases, input.apps, input.access, input.filter ?? {});
   const length = daySpan(from, to) + 1;
   const previousTo = addDays(from, -1);
@@ -353,12 +366,12 @@ export function computeAnalytics(input: {
     grain,
     releases,
     failures,
-    metrics: metricsFor(data, from, to),
-    previous: metricsFor(data, previousFrom, previousTo),
+    metrics: metricsFor(data, from, to, now),
+    previous: metricsFor(data, previousFrom, previousTo, now),
     previousFrom,
     previousTo,
     trend: buckets(from, to, grain).map((b) => {
-      const m = metricsFor(data, b.start, b.end);
+      const m = metricsFor(data, b.start, b.end, now);
       return {
         ...b,
         success: m.success.rate,

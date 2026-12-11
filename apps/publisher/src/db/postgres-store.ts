@@ -567,34 +567,44 @@ export class PostgresStore implements Store {
     return rows;
   }
 
-  async listReleaseFacts() {
-    const rows = await this.db
-      .select({
-        id: schema.releases.id,
-        kind: schema.releases.kind,
-        appName: schema.releases.appName,
-        ownerId: schema.releases.ownerId,
-        version: schema.releases.version,
-        state: schema.releases.state,
-        // 只取 stage、type、message,不读 logs 大字段
-        error: sql<ReleaseFact["error"] | null>`CASE WHEN jsonb_typeof(${schema.releases.error}) = 'object'
-          THEN jsonb_build_object('stage', ${schema.releases.error}->'stage', 'type', ${schema.releases.error}->'type', 'message', ${schema.releases.error}->'message')
-          ELSE NULL END`,
-        history: schema.releases.history,
-        createdAt: schema.releases.createdAt,
-      })
-      .from(schema.releases)
-      .orderBy(asc(schema.releases.appName), asc(schema.releases.createdAt), asc(schema.releases.seq));
+  async listReleaseFacts(since: Date, lookback: number) {
+    // since 及以后的全部发布,加上每个应用在 since 之前最近的 lookback 次发布(publish);只取 error 的 stage、type、message,不读日志
+    const rows = (await this.db.execute(sql`
+      WITH picked AS (
+        SELECT id, kind, seq, app_name, owner_id, version, state, error, history, created_at
+        FROM releases WHERE created_at >= ${since.toISOString()}::timestamptz
+        UNION ALL
+        SELECT id, kind, seq, app_name, owner_id, version, state, error, history, created_at FROM (
+          SELECT r.*, row_number() OVER (PARTITION BY app_name ORDER BY created_at DESC, seq DESC) AS rank
+          FROM releases r WHERE created_at < ${since.toISOString()}::timestamptz AND kind = 'publish'
+        ) earlier WHERE rank <= ${lookback}
+      )
+      SELECT id, kind, app_name, owner_id, version, state, history, created_at,
+        CASE WHEN jsonb_typeof(error) = 'object'
+          THEN jsonb_build_object('stage', error->'stage', 'type', error->'type', 'message', error->'message')
+          ELSE NULL END AS error
+      FROM picked
+      ORDER BY app_name, created_at, seq`)) as unknown as {
+      id: string;
+      kind: string;
+      app_name: string;
+      owner_id: string;
+      version: string;
+      state: string;
+      history: { state: ReleaseState; at: string }[];
+      created_at: string | Date;
+      error: ReleaseFact["error"] | null;
+    }[];
     return rows.map((row) => ({
       id: row.id,
       kind: row.kind as ReleaseFact["kind"],
-      appName: row.appName,
-      ownerId: row.ownerId,
+      appName: row.app_name,
+      ownerId: row.owner_id,
       version: row.version,
       state: row.state as ReleaseState,
       ...(row.error ? { error: row.error } : {}),
-      history: (row.history as { state: ReleaseState; at: string }[]).map((h) => ({ state: h.state, at: new Date(h.at) })),
-      createdAt: row.createdAt,
+      history: row.history.map((h) => ({ state: h.state, at: new Date(h.at) })),
+      createdAt: new Date(row.created_at),
     }));
   }
 

@@ -19,6 +19,11 @@ import { FAILURE_STAGES, STAGE_LABELS, failureReason, failureStage, type Failure
 
 /** 一次最多看多长时间(天) */
 export const MAX_RANGE_DAYS = 366;
+/**
+ * 读时间段开始前每个应用最近几次发布,用来判断时间段里的发布和之前的是不是同一轮、是那一轮的第几次。
+ * 一轮最多 MAX_FIX_ATTEMPTS 次(默认 3),这里留足
+ */
+export const RUN_LOOKBACK = 20;
 /** 下钻列表最多返回多少条 */
 export const MAX_FAILED_RELEASES = 500;
 
@@ -84,6 +89,11 @@ export interface ReleaseDetailView {
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+/** 北京时间某一天的零点 */
+function chinaMidnight(day: string): Date {
+  return new Date(`${day}T00:00:00+08:00`);
+}
+
 function validDay(day: string): boolean {
   return DAY.test(day) && new Date(`${day}T00:00:00Z`).toISOString().slice(0, 10) === day;
 }
@@ -123,7 +133,7 @@ export class AnalyticsService {
     // 前一个时间段的活跃度要看它最后一天往前 30 天
     const accessFrom = daysBefore(from, length + 29);
     const [releases, appRecords, access] = await Promise.all([
-      this.store.listReleaseFacts(),
+      this.store.listReleaseFacts(chinaMidnight(daysBefore(from, length)), RUN_LOOKBACK),
       this.store.listApps(),
       this.store.listAccessAppDays(accessFrom, to),
     ]);
@@ -141,6 +151,7 @@ export class AnalyticsService {
       to,
       grain,
       filter: { app: query.app, owner: query.owner },
+      now: this.now(),
     });
     const kept = daysBefore(dayOf(this.now()), ACCESS_RETENTION_DAYS);
     const names = new Map<string, string>();
@@ -162,7 +173,7 @@ export class AnalyticsService {
     const { from, to } = this.range(query);
     if (query.stage && !FAILURE_STAGES.includes(query.stage)) throw new UserError("invalid_input", "阶段不存在");
     const all = listFailedReleases({
-      releases: await this.store.listReleaseFacts(),
+      releases: await this.store.listReleaseFacts(chinaMidnight(from), RUN_LOOKBACK),
       from,
       to,
       filter: { app: query.app, owner: query.owner, reason: query.reason, stage: query.stage },

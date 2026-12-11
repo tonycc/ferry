@@ -74,7 +74,7 @@ describe.each(storeCases("ferry_test_store"))("存储契约:$name", (c) => {
       const other = newRelease({ id: "00000000-0000-4000-8000-000000000004", appName: "atlas", kind: "rollback", state: "LIVE" });
       for (const r of [later, other, failed]) await store.saveRelease(r);
 
-      const facts = await store.listReleaseFacts();
+      const facts = await store.listReleaseFacts(at("2026-01-01T00:00:00.000Z"), 20);
       expect(facts.map((f) => [f.appName, f.version])).toEqual([
         ["atlas", "v1"],
         ["ledger", "v1"],
@@ -93,6 +93,15 @@ describe.each(storeCases("ferry_test_store"))("存储契约:$name", (c) => {
       });
       expect(facts[0]!.kind).toBe("rollback");
       expect(facts[2]!.error).toBeUndefined();
+
+      // 只要 since 以后的,加上每个应用之前最近 lookback 次发布(不含回滚)
+      const later2 = newRelease({ id: "00000000-0000-4000-8000-000000000005", version: "v3", state: "LIVE", createdAt: at("2026-11-17T09:00:00.000Z") });
+      await store.saveRelease(later2);
+      const bounded = await store.listReleaseFacts(at("2026-11-17T00:00:00.000Z"), 1);
+      expect(bounded.map((f) => [f.appName, f.version])).toEqual([
+        ["ledger", "v2"],
+        ["ledger", "v3"],
+      ]);
     });
   });
 

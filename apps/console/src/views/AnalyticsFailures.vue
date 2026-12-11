@@ -155,7 +155,7 @@ const rowClass = ({ row }: { row: FailedRelease }) => (row.releaseId === selecte
         </el-table>
       </div>
 
-      <div v-loading="detailLoading" class="content-panel detail-panel">
+      <div v-if="items.length" v-loading="detailLoading" class="content-panel detail-panel">
         <template v-if="detail">
           <div class="panel-toolbar">
             <span class="panel-title">{{ detail.app }} · {{ detail.version }}</span>
@@ -184,7 +184,6 @@ const rowClass = ({ row }: { row: FailedRelease }) => (row.releaseId === selecte
             </div>
           </template>
         </template>
-        <div v-else-if="!detailLoading" class="status-note">选一次发布查看经过和日志</div>
       </div>
     </div>
   </section>

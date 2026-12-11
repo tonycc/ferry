@@ -30,9 +30,11 @@ const metric = computed<MetricKey>(() => {
 
 /** 查询参数里没写时间段就是最近 30 天(和接口的默认值一致) */
 const dateRange = computed<[string, string]>(() => [filters.value.from ?? chinaDay(-29), filters.value.to ?? chinaDay()]);
+/** 快捷项按北京时间的日期算(接口按北京时间分天),再换成本地时间的同一天交给日期选择器 */
+const localDay = (day: string) => new Date(`${day}T00:00:00`);
 const shortcuts = [7, 30, 90, 180].map((days) => ({
   text: `最近 ${days} 天`,
-  value: () => [new Date(Date.now() - (days - 1) * 86_400_000), new Date()],
+  value: () => [localDay(chinaDay(-(days - 1))), localDay(chinaDay())],
 }));
 
 function setQuery(patch: Record<string, string | undefined>) {
@@ -90,6 +92,12 @@ const chart = computed(() => {
   const def = METRICS[metric.value];
   const d = data.value;
   const rate = metric.value === "success" || metric.value === "fix" || metric.value === "active";
+  let domain: [number, number] | undefined = rate ? [0, 1] : undefined;
+  if (metric.value === "duration") {
+    // 纵轴分四格,上限取 4 的整数倍分钟,刻度正好落在整分钟上
+    const max = Math.max(def.target?.value ?? 0, ...(d?.trend ?? []).map((p) => p.durationMedianMs ?? 0));
+    domain = [0, Math.max(4, Math.ceil((max * 1.15) / 60_000 / 4) * 4) * 60_000];
+  }
   return {
     title: `${def.label}(${filters.value.grain === "month" ? "按月" : "按周"})`,
     points: (d?.trend ?? []).map((p) => ({
@@ -97,7 +105,7 @@ const chart = computed(() => {
       value: def.point(p),
       range: p.start === p.end ? p.start : `${p.start} 至 ${p.end}`,
     })),
-    domain: rate ? ([0, 1] as [number, number]) : undefined,
+    domain,
     target: def.target,
     format: def.format,
     axis: def.axis,

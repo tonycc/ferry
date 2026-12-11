@@ -69,7 +69,7 @@ const access: AccessFact[] = [
   { appName: "B", day: "2026-11-10" },
 ];
 
-const input = { releases, apps, access, from: "2026-12-01", to: "2026-12-14", grain: "week" as const };
+const input = { releases, apps, access, from: "2026-12-01", to: "2026-12-14", grain: "week" as const, now: new Date("2026-12-20T00:00:00Z") };
 
 describe("运营分析的指标", () => {
   it("五项指标和手工核对一致", () => {
@@ -86,6 +86,12 @@ describe("运营分析的指标", () => {
     expect(metrics.manual).toEqual({ per100: 100 / 11, count: 1, releases: 11 });
     // 在线的 A、B、C(D 没上线,E 在时间段之后才创建);30 天内只有 A 有人访问
     expect(metrics.active).toEqual({ rate: 1 / 3, active: 1, total: 3 });
+  });
+
+  it("最后一次失败不到一天、agent 可能还会重试的轮次,先不算进自动修复率", () => {
+    // C 12-10 10:00(北京)密钥扫描失败,8 小时后看:还在等重试
+    const { metrics } = computeAnalytics({ ...input, now: new Date("2026-12-10T10:00:00Z") });
+    expect(metrics.fix).toEqual({ rate: 1 / 2, fixed: 1, total: 2 });
   });
 
   it("前一个同样长的时间段用来比较", () => {
