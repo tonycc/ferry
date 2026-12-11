@@ -14,11 +14,12 @@ import {
   OfficeBuilding,
   Refresh,
   Search,
+  TrendCharts,
   User,
 } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { type Component, computed, markRaw, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
-import { useRoute, useRouter } from "vue-router";
+import { useRoute, useRouter, type RouteLocationRaw } from "vue-router";
 import { api, type AppView } from "./api";
 import { certificateStatus, loadCertificateStatus } from "./certificate";
 import { loadUpdateStatus, updateStatus } from "./update";
@@ -55,6 +56,13 @@ const groups: NavGroup[] = [
       { path: "/admin", label: "管理应用", hint: "全部应用的查看、停用、转交与删除", icon: markRaw(Files) },
       { path: "/users", label: "人员", hint: "维护成员账号、密码与离职", icon: markRaw(User) },
       { path: "/departments", label: "部门", hint: "维护部门树与可见范围关系", icon: markRaw(OfficeBuilding) },
+    ],
+  },
+  {
+    label: "平台运维",
+    admin: true,
+    items: [
+      { path: "/analytics", label: "运营分析", hint: "发布指标趋势与失败分析", icon: markRaw(TrendCharts) },
       { path: "/audit", label: "审计日志", hint: "追溯发布、停用与配置变更", icon: markRaw(Document) },
     ],
   },
@@ -82,10 +90,17 @@ const title = computed(() =>
 );
 /** 顶栏面包屑的第一段:当前页面所在的导航分组 */
 const activeGroup = computed(() => groups.find((g) => g.items.some((i) => i.path === active.value))?.label);
-/** 从“管理应用”打开的应用详情(?from=admin)返回“管理应用”,否则按路由配置返回 */
-const back = computed(() =>
-  route.query.from === "admin" ? { label: "管理应用", to: "/admin" } : (route.meta.back as { label: string; to: string } | undefined),
-);
+/**
+ * 从“管理应用”打开的应用详情(?from=admin)返回“管理应用”,否则按路由配置返回;
+ * 路由配置了 keepQuery 时带上这些查询参数(如运营分析的时间段和筛选)
+ */
+const back = computed(() => {
+  if (route.query.from === "admin") return { label: "管理应用", to: "/admin" as RouteLocationRaw };
+  const config = route.meta.back as { label: string; to: string; keepQuery?: string[] } | undefined;
+  if (!config) return undefined;
+  const query = Object.fromEntries((config.keepQuery ?? []).flatMap((k) => (route.query[k] ? [[k, route.query[k]]] : [])));
+  return { label: config.label, to: { path: config.to, query } as RouteLocationRaw };
+});
 const initial = computed(() => Array.from(me.value?.name ?? "")[0] ?? "");
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 

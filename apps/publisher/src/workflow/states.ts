@@ -42,3 +42,12 @@ const TERMINAL: ReadonlySet<ReleaseState> = new Set(TERMINAL_STATES);
 export function isTerminal(state: ReleaseState): boolean {
   return TERMINAL.has(state);
 }
+
+/**
+ * 同一应用的上一次发布以这些状态结束时,下一次发布算 agent 在修复上一次的失败(同一轮修复),
+ * 计入连续失败次数;以别的状态结束(上线成功、连续失败到上限、平台或 Ferry 出错等)时,下一次发布重新开始一轮。
+ * 发布流程判断是否达到重试上限、运营分析算发布成功率和自动修复率,都用这一条规则
+ */
+export function continuesFixRun(previous: ReleaseState): boolean {
+  return previous === "FAILED_FIXABLE" || previous === "ROLLED_BACK";
+}

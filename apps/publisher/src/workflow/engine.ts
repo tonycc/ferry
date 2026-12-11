@@ -3,7 +3,7 @@ import type { Adapters, Archive } from "../adapters/types";
 import { memoryAuditLog, type AuditLog } from "../audit/log";
 import type { Alerts } from "../alerts";
 import { deployFailure, healthFailure, migrationFailure, scanFailure } from "./failures";
-import { isTerminal, stepOrder, type ReleaseState, type StepState } from "./states";
+import { continuesFixRun, isTerminal, stepOrder, type ReleaseState, type StepState } from "./states";
 import { RESERVED_ENV_NAMES, type SecretBox } from "../secrets";
 import type { TemplateLibrary } from "../templates";
 import { readZipFile, replaceZipDockerfile } from "../zip";
@@ -410,7 +410,7 @@ export class Engine {
     );
     let count = 0;
     for (const r of earlier) {
-      if (r.state !== "FAILED_FIXABLE" && r.state !== "ROLLED_BACK") break;
+      if (!continuesFixRun(r.state)) break;
       count++;
     }
     return count;

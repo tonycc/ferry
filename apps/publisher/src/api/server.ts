@@ -15,6 +15,8 @@ import { registerOAuthRoutes, type OAuthRoutes } from "./oauth-routes";
 import { registerConsole } from "./console";
 import { registerCertificateRoutes } from "./certificate-routes";
 import { registerUpdateRoutes } from "./update-routes";
+import { registerAnalyticsRoutes } from "./analytics-routes";
+import type { AnalyticsService } from "../analytics/service";
 import type { UpdateChecker } from "../update/checker";
 import { type HostFilterOptions, registerHostFilter } from "./host-filter";
 import { registerSetupGate, registerSetupRoutes, type SetupRouteOptions } from "./setup-routes";
@@ -67,6 +69,8 @@ export interface ServerOptions {
   certificates?: CertificateManager;
   /** 控制台的“系统更新”检查器;不传时不注册更新检查路由 */
   updates?: UpdateChecker;
+  /** 控制台的“运营分析”页;不传时没有 */
+  analytics?: AnalyticsService;
   /** 当前 Ferry 版本(注入给 MCP Server 上报) */
   version?: string;
 }
@@ -264,6 +268,7 @@ export function buildServer(
 
   if (options.certificates) registerCertificateRoutes(app, options.certificates, identity);
   if (options.updates) registerUpdateRoutes(app, options.updates, identity);
+  if (options.analytics) registerAnalyticsRoutes(app, options.analytics, identity);
 
   app.get("/api/admin/apps", async (req) => service.listAllApps(await identity(req, "api")));
 

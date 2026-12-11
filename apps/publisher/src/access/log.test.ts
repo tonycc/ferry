@@ -144,4 +144,26 @@ describe.each(storeCases("ferry_test_access"))("访问记录:$name", (c) => {
     expect(await countDays(store)).toBe(1);
     expect((await store.lastAccess()).get("ledger")).toEqual(new Date("2026-05-01T02:00:00.000Z"));
   });
+
+  it("运营分析:列出时间段内每个应用有人访问过的日期,同一天只出现一次", async () => {
+    const { store, log, at } = await setup("2026-12-09T02:00:00.000Z");
+    log.record("ledger", "u1");
+    log.record("ledger", "u2");
+    log.record("wiki", "u1");
+    await log.flush();
+    at("2026-12-10T02:00:00.000Z");
+    log.record("ledger", "u1");
+    await log.flush();
+    at("2026-12-12T02:00:00.000Z");
+    log.record("wiki", "u3");
+    await log.flush();
+    const sorted = (rows: { appName: string; day: string }[]) =>
+      rows.map((r) => `${r.appName} ${r.day}`).sort();
+    expect(sorted(await store.listAccessAppDays("2026-12-09", "2026-12-10"))).toEqual([
+      "ledger 2026-12-09",
+      "ledger 2026-12-10",
+      "wiki 2026-12-09",
+    ]);
+    expect(sorted(await store.listAccessAppDays("2026-12-11", "2026-12-12"))).toEqual(["wiki 2026-12-12"]);
+  });
 });

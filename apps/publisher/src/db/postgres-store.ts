@@ -5,6 +5,7 @@ import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import type { Manifest } from "@ferry/manifest";
 import type { AccessBatch } from "../access/log";
+import type { ReleaseFact } from "../analytics/metrics";
 import { TERMINAL_STATES, type ReleaseState } from "../workflow/states";
 import type {
   AppRecord,
@@ -556,6 +557,45 @@ export class PostgresStore implements Store {
   async lastAccess() {
     const rows = await this.db.select().from(schema.appLastAccess);
     return new Map(rows.map((r) => [r.appName, r.at]));
+  }
+
+  async listAccessAppDays(fromDay: string, toDay: string) {
+    const rows = await this.db
+      .selectDistinct({ appName: schema.appAccessDays.appName, day: schema.appAccessDays.day })
+      .from(schema.appAccessDays)
+      .where(sql`${schema.appAccessDays.day} BETWEEN ${fromDay}::date AND ${toDay}::date`);
+    return rows;
+  }
+
+  async listReleaseFacts() {
+    const rows = await this.db
+      .select({
+        id: schema.releases.id,
+        kind: schema.releases.kind,
+        appName: schema.releases.appName,
+        ownerId: schema.releases.ownerId,
+        version: schema.releases.version,
+        state: schema.releases.state,
+        // 只取 stage、type、message,不读 logs 大字段
+        error: sql<ReleaseFact["error"] | null>`CASE WHEN jsonb_typeof(${schema.releases.error}) = 'object'
+          THEN jsonb_build_object('stage', ${schema.releases.error}->'stage', 'type', ${schema.releases.error}->'type', 'message', ${schema.releases.error}->'message')
+          ELSE NULL END`,
+        history: schema.releases.history,
+        createdAt: schema.releases.createdAt,
+      })
+      .from(schema.releases)
+      .orderBy(asc(schema.releases.appName), asc(schema.releases.createdAt), asc(schema.releases.seq));
+    return rows.map((row) => ({
+      id: row.id,
+      kind: row.kind as ReleaseFact["kind"],
+      appName: row.appName,
+      ownerId: row.ownerId,
+      version: row.version,
+      state: row.state as ReleaseState,
+      ...(row.error ? { error: row.error } : {}),
+      history: (row.history as { state: ReleaseState; at: string }[]).map((h) => ({ state: h.state, at: new Date(h.at) })),
+      createdAt: row.createdAt,
+    }));
   }
 
   async pruneAccessDays(beforeDay: string) {

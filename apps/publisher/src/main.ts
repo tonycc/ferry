@@ -19,6 +19,7 @@ import { MemoryDirectory } from "./adapters/directory";
 import { createFakeAdapters } from "./adapters/fake";
 import type { Adapters } from "./adapters/types";
 import { buildServer } from "./api/server";
+import { AnalyticsService } from "./analytics/service";
 import { TemplateLibrary } from "./templates";
 import { loadConfig } from "./config";
 import { createIdentity } from "./identity";
@@ -337,6 +338,7 @@ const server = buildServer(service, identity, {
   logStream: pretty ? prettyLogStream() : undefined,
   certificates,
   updates,
+  analytics: new AnalyticsService(store, directory),
   version: runtimeVersion.version,
   maxArchiveBytes: config.MAX_ARCHIVE_MB * 1024 * 1024,
   gateway,

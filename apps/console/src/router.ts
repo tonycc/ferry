@@ -8,6 +8,12 @@ export const router = createRouter({
     { path: "/apps/:name", component: () => import("./views/AppDetail.vue"), props: true, meta: { title: "应用详情", back: { label: "我的应用", to: "/apps" } } },
     { path: "/tokens", component: () => import("./views/Tokens.vue"), meta: { title: "个人令牌" } },
     { path: "/admin", component: () => import("./views/Admin.vue"), meta: { title: "管理应用" } },
+    { path: "/analytics", component: () => import("./views/Analytics.vue"), meta: { title: "运营分析" } },
+    {
+      path: "/analytics/failures",
+      component: () => import("./views/AnalyticsFailures.vue"),
+      meta: { title: "失败的发布", back: { label: "运营分析", to: "/analytics", keepQuery: ["from", "to", "app", "owner", "grain"] } },
+    },
     { path: "/audit", component: () => import("./views/Audit.vue"), meta: { title: "审计日志" } },
     { path: "/certificate", component: () => import("./views/Certificate.vue"), meta: { title: "证书" } },
     { path: "/users", component: () => import("./views/Users.vue"), meta: { title: "人员" } },
