@@ -55,6 +55,8 @@ export function checkCallbackInput(input: { name: string; url: string }): { name
   if (raw.includes("*")) throw new UserError("invalid_input", "回调地址不支持通配符,请填完整的地址");
   const url = /^https:\/\//i.test(raw) ? canonicalCallback(raw) : undefined;
   if (!url) throw new UserError("invalid_input", "请填完整的 https 地址,不能带用户名、密码或 #");
+  // 授权页的 CSP(form-action)写不了 IPv6 主机,浏览器会拦下点“允许”后的跳转
+  if (new URL(url).hostname.startsWith("[")) throw new UserError("invalid_input", "回调地址不支持 IPv6,请改用域名");
   return { name, url };
 }
 

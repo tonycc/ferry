@@ -23,6 +23,7 @@ describe("回调地址的检查", () => {
     for (const url of ["http://dsh.example.com/cb", "https://*.example.com/cb", "https://u:p@dsh.example.com/cb", `${CLOUD}#`, `${CLOUD}#x`, "dsh.example.com/cb", "https:", "https:/a.com", ""]) {
       expect(() => checkCallbackInput({ name: "x", url }), url).toThrow();
     }
+    expect(() => checkCallbackInput({ name: "x", url: "https://[fd00::1]:8443/cb" })).toThrow("IPv6");
     expect(() => checkCallbackInput({ name: " ", url: CLOUD })).toThrow("名称");
   });
 

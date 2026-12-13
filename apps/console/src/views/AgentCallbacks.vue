@@ -9,16 +9,19 @@ import { time } from "../labels";
 const callbacks = ref<AgentCallback[]>([]);
 const loading = ref(true);
 const forbidden = ref(false);
+const loadError = ref("");
 const open = ref(false);
 const saving = ref(false);
 const form = ref({ name: "", url: "" });
 
 async function load() {
+  loading.value = true;
   try {
     callbacks.value = await api.get<AgentCallback[]>("/api/admin/agent-callbacks");
+    loadError.value = "";
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
-    else ElMessage.error((err as Error).message);
+    else loadError.value = (err as Error).message;
   } finally {
     loading.value = false;
   }
@@ -66,6 +69,9 @@ async function remove(row: AgentCallback) {
 <template>
   <section class="ops-page">
     <el-result v-if="forbidden" icon="warning" title="只有平台管理员可以使用这个页面" />
+    <el-result v-else-if="loadError" icon="error" :title="loadError">
+      <template #extra><el-button type="primary" :loading="loading" @click="load">重试</el-button></template>
+    </el-result>
     <div v-else class="content-panel">
       <div class="panel-toolbar">
         <el-button class="add" type="primary" :icon="Plus" @click="openCreate">添加</el-button>
@@ -84,7 +90,7 @@ async function remove(row: AgentCallback) {
       </el-table>
     </div>
 
-    <el-dialog v-model="open" title="添加云端 Agent" width="min(520px, calc(100vw - 32px))">
+    <el-dialog v-model="open" title="添加云端 Agent" width="min(520px, calc(100vw - 32px))" :close-on-click-modal="false">
       <el-form label-position="top" @submit.prevent="create">
         <el-form-item label="名称" required>
           <el-input v-model="form.name" maxlength="40" placeholder="员工授权时看到的名称" autofocus />
