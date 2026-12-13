@@ -183,6 +183,13 @@
       "when": 1797127332596,
       "tag": "0025_app_confirmations",
       "breakpoints": true
+    },
+    {
+      "idx": 26,
+      "version": "7",
+      "when": 1797128797845,
+      "tag": "0026_agent_callbacks",
+      "breakpoints": true
     }
   ]
 }

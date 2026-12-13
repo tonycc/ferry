@@ -73,6 +73,7 @@ export function auditTone(action: AuditAction): TagType {
     case "department.delete":
     case "token.revoke":
     case "secret.delete":
+    case "agent_callback.delete":
       return "danger";
     case "app.create":
     case "app.enable":
@@ -81,6 +82,7 @@ export function auditTone(action: AuditAction): TagType {
     case "department.create":
     case "setup.complete":
     case "certificate.install":
+    case "agent_callback.create":
       return "success";
     case "app.publish":
     case "release.finish":
@@ -139,6 +141,8 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "setup.selfcheck": "初始化自检",
   "setup.complete": "完成初始化",
   "certificate.install": "安装证书",
+  "agent_callback.create": "添加云端 Agent",
+  "agent_callback.delete": "删除云端 Agent",
 };
 
 const PERSON_FIELD: Record<string, string> = { name: "姓名", mobile: "手机号", jobNumber: "工号", departmentIds: "部门" };
@@ -291,6 +295,9 @@ export function auditDetail(e: AuditEvent): string {
       return d.skipped ? "跳过了自检" : "自检通过";
     case "setup.complete":
       return String(d.publicUrl ?? "");
+    case "agent_callback.create":
+    case "agent_callback.delete":
+      return `${String(d.name ?? "")} ${String(d.url ?? "")}${Number(d.revoked) > 0 ? `,作废 ${Number(d.revoked)} 条授权` : ""}`;
     case "certificate.install":
       return `${String(d.notAfter ?? "").slice(0, 10)} 到期${d.switchedToHttps ? ",同时切到 https" : ""}`;
     case "department.create":

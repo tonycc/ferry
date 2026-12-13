@@ -5,6 +5,7 @@ import {
   ArrowRight,
   CircleCheck,
   Connection,
+  Cpu,
   Document,
   Files,
   Grid,
@@ -71,6 +72,7 @@ const groups: NavGroup[] = [
     admin: true,
     items: [
       { path: "/dingtalk", label: "钉钉", hint: "配置钉钉应用、预览并开启通讯录同步", icon: markRaw(Connection) },
+      { path: "/agents", label: "Agent 接入", hint: "维护云端 Agent 的回调地址", icon: markRaw(Cpu) },
       { path: "/certificate", label: "证书", hint: "查看到期状态与上传泛域名证书", icon: markRaw(Lock) },
       { path: "/update", label: "系统更新", hint: "查看当前版本、检查新版本与获取升级命令", icon: markRaw(Refresh) },
     ],

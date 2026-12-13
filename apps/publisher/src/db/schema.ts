@@ -236,9 +236,21 @@ export const personalTokens = pgTable(
     revokedAt: timestamp("revoked_at", { withTimezone: true }),
     /** 浏览器授权(OAuth)建的授权行;员工在网页上手动生成的令牌为 false */
     oauth: boolean("oauth").notNull().default(false),
+    /** 浏览器授权实际用的回调地址;3.14 以前的授权为空,都是本机 */
+    redirectUri: text("redirect_uri"),
   },
   (t) => [index("personal_tokens_user_idx").on(t.userId)],
 );
+
+/** 云端 agent 的回调地址名单(任务 3.14),平台管理员在控制台维护。本机的 agent 不在这里 */
+export const agentCallbacks = pgTable("agent_callbacks", {
+  id: uuid("id").primaryKey(),
+  name: text("name").notNull().unique(),
+  /** 规范化后的完整 https 地址 */
+  url: text("url").notNull().unique(),
+  createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+  createdBy: text("created_by").notNull(),
+});
 
 /**
  * MCP 浏览器授权(OAuth)签发的访问令牌和刷新令牌,只存哈希。
