@@ -3,6 +3,7 @@ import type { Directory } from "../adapters/types";
 import { memoryAuditLog, type AuditLog } from "../audit/log";
 import { UserError } from "../errors";
 import { normalizeMobile } from "../org/snapshot";
+import { CALLBACK_NOT_ALLOWED, canonicalCallback, checkCallbackInput, type AgentCallback } from "./callbacks";
 import {
   burnPasswordCheck,
   checkNewPassword,
@@ -582,10 +583,36 @@ export class AuthService {
     if (!(await this.directory.isActive(record.userId))) return undefined;
     const now = this.config.now();
     if (!record.lastUsedAt || now.getTime() - record.lastUsedAt.getTime() > this.config.tokenTouchIntervalMs) {
-      record.lastUsedAt = now;
-      await this.store.saveToken(record);
+      await this.store.touchToken(record.id, now);
     }
     return { userId: record.userId, label: record.label };
+  }
+
+  // ---- 云端 agent 的回调地址名单(任务 3.14) ----
+
+  async listCallbacks(): Promise<AgentCallback[]> {
+    return this.store.listCallbacks();
+  }
+
+  /** 名单里和这个地址完整匹配的一条;每次都查库,改了立即生效 */
+  async findCallback(redirectUri: string): Promise<AgentCallback | undefined> {
+    const url = canonicalCallback(redirectUri);
+    return url ? this.store.getCallbackByUrl(url) : undefined;
+  }
+
+  async addCallback(adminId: string, input: { name: string; url: string }): Promise<AgentCallback> {
+    const callback: AgentCallback = { id: randomUUID(), ...checkCallbackInput(input), createdAt: this.config.now(), createdBy: adminId };
+    if (!(await this.store.createCallback(callback))) throw new UserError("conflict", "这个名称或回调地址已经有了");
+    await this.audit.record(adminId, "agent_callback.create", undefined, { name: callback.name, url: callback.url });
+    return callback;
+  }
+
+  /** 删除后不能再用这个地址授权,用它的已有授权一并作废 */
+  async deleteCallback(adminId: string, id: string): Promise<void> {
+    const deleted = UUID.test(id) ? await this.store.deleteCallback(id, this.config.now()) : undefined;
+    if (!deleted) throw new UserError("not_found", "这个回调地址不存在或已经删除");
+    const { callback, revoked } = deleted;
+    await this.audit.record(adminId, "agent_callback.delete", undefined, { name: callback.name, url: callback.url, revoked });
   }
 
   // ---- MCP 浏览器授权(OAuth) ----
@@ -613,11 +640,15 @@ export class AuthService {
 
   /**
    * 授权码核对通过后建一条授权(个人令牌页上的一行,名称 label),签发访问令牌和刷新令牌。
-   * 同一个人对同一个 agent(同名)以前的浏览器授权一并作废:换了电脑、清了缓存重新授权时,旧的不再留着。
+   * 同一个人对同一个 agent 以前的浏览器授权一并作废:换了电脑、清了缓存重新授权时,旧的不再留着。
+   * 本机的 agent 按名称认,云端的按回调地址认,互不影响:名称是 agent 自己报的,云端的可以自称 WorkBuddy。
    * 员工手动生成的令牌即使碰巧同名也不动
    */
-  async grantOAuth(userId: string, clientId: string, label: string): Promise<OAuthTokens> {
-    const previous = (await this.store.listTokens(userId)).filter((t) => t.oauth && t.label === label && !t.revokedAt);
+  async grantOAuth(userId: string, clientId: string, label: string, redirectUri?: string): Promise<OAuthTokens> {
+    const cloud = cloudCallback(redirectUri);
+    const previous = (await this.store.listTokens(userId)).filter(
+      (t) => t.oauth && !t.revokedAt && (cloud ? t.redirectUri === cloud : !cloudCallback(t.redirectUri) && t.label === label),
+    );
     const grant: PersonalToken = {
       id: randomUUID(),
       // 授权本身没有可用的令牌明文:放一个谁也不知道的随机值,占住唯一约束
@@ -626,8 +657,10 @@ export class AuthService {
       label,
       createdAt: this.config.now(),
       oauth: true,
+      redirectUri: cloud ?? redirectUri,
     };
-    await this.store.saveToken(grant);
+    if (!cloud) await this.store.saveToken(grant);
+    else if (!(await this.store.saveCallbackGrant({ ...grant, redirectUri: cloud }))) throw new OAuthGrantError(CALLBACK_NOT_ALLOWED);
     await this.audit.record(userId, "token.create", undefined, { tokenId: grant.id, label, oauth: true });
     for (const old of previous) await this.revokeToken(userId, old.id);
     return this.issueOAuthTokens(grant.id, clientId);
@@ -647,7 +680,11 @@ export class AuthService {
     if (!record || record.kind !== "refresh" || record.expiresAt <= now) throw invalid();
     if (clientId !== record.clientId) throw invalid();
     const grant = await this.store.getToken(record.grantId);
-    if (!grant || grant.revokedAt || !(await this.directory.isActive(grant.userId))) throw invalid();
+    if (!grant) throw invalid();
+    // 删除名单里的地址时授权已经一起作废,这里再按当前名单查一次,并写明原因
+    const cloud = cloudCallback(grant.redirectUri);
+    if (cloud && !(await this.store.getCallbackByUrl(cloud))) throw new OAuthGrantError(CALLBACK_NOT_ALLOWED);
+    if (grant.revokedAt || !(await this.directory.isActive(grant.userId))) throw invalid();
     if (record.usedAt && now.getTime() - record.usedAt.getTime() > this.config.oauthRefreshReuseGraceMs) {
       await this.revokeToken(grant.userId, grant.id);
       throw new OAuthGrantError("刷新令牌已经用过,这条授权已作废,请重新授权");
@@ -671,6 +708,13 @@ export class AuthService {
     ]);
     return { accessToken, refreshToken, expiresIn: Math.floor(this.config.oauthAccessTtlMs / 1000) };
   }
+}
+
+const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** 云端 agent 的回调地址(规范化后);本机的和没记下的(3.14 以前的授权)返回 undefined */
+function cloudCallback(redirectUri: string | undefined): string | undefined {
+  return redirectUri === undefined ? undefined : canonicalCallback(redirectUri);
 }
 
 function hashToken(token: string): string {

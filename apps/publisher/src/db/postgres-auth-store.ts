@@ -1,5 +1,6 @@
 import { and, desc, eq, isNull, lte } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
+import type { AgentCallback } from "../auth/callbacks";
 import type { AuthStore, InitialPasswordRecord, OAuthCode, OAuthToken, PasswordRecord, PersonalToken, Session } from "../auth/store";
 import * as schema from "./schema";
 
@@ -96,11 +97,15 @@ export class PostgresAuthStore implements AuthStore {
   }
 
   async saveToken(t: PersonalToken) {
-    const row = { ...t, lastUsedAt: t.lastUsedAt ?? null, revokedAt: t.revokedAt ?? null, oauth: t.oauth ?? false };
+    const row = fromToken(t);
     await this.db
       .insert(schema.personalTokens)
       .values(row)
       .onConflictDoUpdate({ target: schema.personalTokens.id, set: { lastUsedAt: row.lastUsedAt, revokedAt: row.revokedAt } });
+  }
+
+  async touchToken(id: string, at: Date) {
+    await this.db.update(schema.personalTokens).set({ lastUsedAt: at }).where(eq(schema.personalTokens.id, id));
   }
 
   async getTokenByHash(tokenHash: string) {
@@ -120,6 +125,49 @@ export class PostgresAuthStore implements AuthStore {
   async getToken(id: string) {
     const [row] = await this.db.select().from(schema.personalTokens).where(eq(schema.personalTokens.id, id));
     return row && toToken(row);
+  }
+
+  async listCallbacks() {
+    return this.db.select().from(schema.agentCallbacks).orderBy(schema.agentCallbacks.createdAt);
+  }
+
+  async getCallbackByUrl(url: string) {
+    const [row] = await this.db.select().from(schema.agentCallbacks).where(eq(schema.agentCallbacks.url, url));
+    return row;
+  }
+
+  async createCallback(callback: AgentCallback) {
+    const created = await this.db.insert(schema.agentCallbacks).values(callback).onConflictDoNothing().returning({ id: schema.agentCallbacks.id });
+    return created.length > 0;
+  }
+
+  async deleteCallback(id: string, at: Date) {
+    return this.db.transaction(async (tx) => {
+      const [callback] = await tx.delete(schema.agentCallbacks).where(eq(schema.agentCallbacks.id, id)).returning();
+      if (!callback) return undefined;
+      const t = schema.personalTokens;
+      const revoked = await tx
+        .update(t)
+        .set({ revokedAt: at })
+        .where(and(eq(t.redirectUri, callback.url), isNull(t.revokedAt)))
+        .returning({ id: t.id });
+      await tx.delete(schema.oauthCodes).where(eq(schema.oauthCodes.redirectUri, callback.url));
+      return { callback, revoked: revoked.length };
+    });
+  }
+
+  async saveCallbackGrant(grant: PersonalToken & { redirectUri: string }) {
+    return this.db.transaction(async (tx) => {
+      // 锁住名单里的这一行:删除要等这里提交,之后会把这条授权一起作废;已经删掉的这里就查不到
+      const [callback] = await tx
+        .select({ id: schema.agentCallbacks.id })
+        .from(schema.agentCallbacks)
+        .where(eq(schema.agentCallbacks.url, grant.redirectUri))
+        .for("share");
+      if (!callback) return false;
+      await tx.insert(schema.personalTokens).values(fromToken(grant));
+      return true;
+    });
   }
 
   async saveOAuthCode(code: OAuthCode) {
@@ -169,8 +217,24 @@ function toPassword(row: typeof schema.userPasswords.$inferSelect): PasswordReco
 }
 
 function toToken(row: typeof schema.personalTokens.$inferSelect): PersonalToken {
-  const { oauth, ...rest } = row;
-  return { ...rest, lastUsedAt: row.lastUsedAt ?? undefined, revokedAt: row.revokedAt ?? undefined, ...(oauth ? { oauth: true } : {}) };
+  const { oauth, redirectUri, ...rest } = row;
+  return {
+    ...rest,
+    lastUsedAt: row.lastUsedAt ?? undefined,
+    revokedAt: row.revokedAt ?? undefined,
+    ...(oauth ? { oauth: true } : {}),
+    ...(redirectUri ? { redirectUri } : {}),
+  };
+}
+
+function fromToken(t: PersonalToken) {
+  return {
+    ...t,
+    lastUsedAt: t.lastUsedAt ?? null,
+    revokedAt: t.revokedAt ?? null,
+    oauth: t.oauth ?? false,
+    redirectUri: t.redirectUri ?? null,
+  };
 }
 
 function toInitial(row: typeof schema.initialPassword.$inferSelect): InitialPasswordRecord {

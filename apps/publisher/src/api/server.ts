@@ -12,6 +12,7 @@ import type { Directory } from "../adapters/types";
 import type { AuthService } from "../auth/service";
 import { registerAuthRoutes, type AuthRouteOptions } from "./auth-routes";
 import { registerOAuthRoutes, type OAuthRoutes } from "./oauth-routes";
+import { registerAgentCallbackRoutes } from "./agent-callback-routes";
 import { registerConsole } from "./console";
 import { registerCertificateRoutes } from "./certificate-routes";
 import { registerUpdateRoutes } from "./update-routes";
@@ -153,6 +154,7 @@ export function buildServer(
     // agent 的浏览器授权:配置里只写 /mcp 地址,不用手动填令牌
     if (options.auth.oauth) {
       oauth = registerOAuthRoutes(app, auth, directory, { ...options.auth.oauth, allowedOrigins: routes.allowedOrigins });
+      registerAgentCallbackRoutes(app, auth, identity);
     }
   }
 

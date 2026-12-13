@@ -47,6 +47,12 @@ export const AUDIT_ACTIONS = [
   "token.create",
   "token.revoke",
   /**
+   * 云端 agent 的回调地址名单(任务 3.14):detail.name、detail.url;
+   * 删除时 detail.revoked 是一并作废的授权条数(不再逐条记 token.revoke)
+   */
+  "agent_callback.create",
+  "agent_callback.delete",
+  /**
    * 重置密码(管理员或命令行);detail.userId 是被重置的人。
    * detail.shared 为 true 表示回到统一初始密码,否则是生成了专属初始密码
    */

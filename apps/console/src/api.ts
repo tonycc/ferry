@@ -201,7 +201,9 @@ export type AuditAction =
   | "dingtalk.config"
   | "setup.selfcheck"
   | "setup.complete"
-  | "certificate.install";
+  | "certificate.install"
+  | "agent_callback.create"
+  | "agent_callback.delete";
 
 /** 一条审计记录 */
 export interface AuditEvent {
@@ -360,6 +362,14 @@ export interface TokenView {
   createdAt: string;
   lastUsedAt?: string;
   revoked: boolean;
+}
+
+/** 云端 agent 的回调地址(只给平台管理员) */
+export interface AgentCallback {
+  id: string;
+  name: string;
+  url: string;
+  createdAt: string;
 }
 
 /** 证书页(只给平台管理员):现在的证书和到期情况 */

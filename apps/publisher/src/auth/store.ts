@@ -1,3 +1,5 @@
+import type { AgentCallback } from "./callbacks";
+
 /**
  * 登录密码(只存 scrypt 哈希,参数和盐写在哈希字符串里)。
  * mustChange 为 true 表示这是管理员生成的初始密码,用它登录后必须先改成自己的密码
@@ -42,6 +44,8 @@ export interface PersonalToken {
   revokedAt?: Date;
   /** 浏览器授权(OAuth)建的授权行;重新授权时只作废这种,不动员工手动生成的令牌 */
   oauth?: boolean;
+  /** 浏览器授权实际用的回调地址;3.14 以前的授权没有,都是本机 */
+  redirectUri?: string;
 }
 
 /**
@@ -104,10 +108,22 @@ export interface AuthStore {
   deleteExpiredSessions(now: Date): Promise<number>;
 
   saveToken(token: PersonalToken): Promise<void>;
+  /** 只更新最近使用时间:不能连作废状态一起写,否则会把刚作废的令牌写回有效 */
+  touchToken(id: string, at: Date): Promise<void>;
   getTokenByHash(tokenHash: string): Promise<PersonalToken | undefined>;
   /** 某人的全部令牌(含已作废的),按创建时间从新到旧 */
   listTokens(userId: string): Promise<PersonalToken[]>;
   getToken(id: string): Promise<PersonalToken | undefined>;
+
+  /** 云端 agent 的回调地址名单(任务 3.14),按添加时间从旧到新 */
+  listCallbacks(): Promise<AgentCallback[]>;
+  getCallbackByUrl(url: string): Promise<AgentCallback | undefined>;
+  /** 名称或地址已经有了时不写入,返回 false */
+  createCallback(callback: AgentCallback): Promise<boolean>;
+  /** 原子地删除名单里的地址,作废用它的全部授权、删掉还没用的授权码;不存在时返回 undefined */
+  deleteCallback(id: string, at: Date): Promise<{ callback: AgentCallback; revoked: number } | undefined>;
+  /** 保存云端 agent 的授权;地址(redirectUri)已经不在名单里时不写入,返回 false。和 deleteCallback 互斥,不会漏掉正在删除的 */
+  saveCallbackGrant(grant: PersonalToken & { redirectUri: string }): Promise<boolean>;
 
   saveOAuthCode(code: OAuthCode): Promise<void>;
   /** 取出并删除授权码(两个请求同时来,只有一个拿得到);不存在时返回 undefined */
@@ -126,6 +142,7 @@ export class MemoryAuthStore implements AuthStore {
   private readonly passwords = new Map<string, PasswordRecord>();
   private readonly sessions = new Map<string, Session>();
   private readonly tokens = new Map<string, PersonalToken>();
+  private readonly callbacks = new Map<string, AgentCallback>();
   private readonly oauthCodes = new Map<string, OAuthCode>();
   private readonly oauthTokens = new Map<string, OAuthToken>();
   private initial: InitialPasswordRecord | undefined;
@@ -203,6 +220,11 @@ export class MemoryAuthStore implements AuthStore {
     this.tokens.set(token.id, structuredClone(token));
   }
 
+  async touchToken(id: string, at: Date) {
+    const token = this.tokens.get(id);
+    if (token) token.lastUsedAt = new Date(at);
+  }
+
   async getTokenByHash(tokenHash: string) {
     return copy([...this.tokens.values()].find((t) => t.tokenHash === tokenHash));
   }
@@ -216,6 +238,40 @@ export class MemoryAuthStore implements AuthStore {
 
   async getToken(id: string) {
     return copy(this.tokens.get(id));
+  }
+
+  async listCallbacks() {
+    return [...this.callbacks.values()].map((c) => structuredClone(c));
+  }
+
+  async getCallbackByUrl(url: string) {
+    return copy([...this.callbacks.values()].find((c) => c.url === url));
+  }
+
+  async createCallback(callback: AgentCallback) {
+    if ([...this.callbacks.values()].some((c) => c.url === callback.url || c.name === callback.name)) return false;
+    this.callbacks.set(callback.id, structuredClone(callback));
+    return true;
+  }
+
+  async deleteCallback(id: string, at: Date) {
+    const callback = this.callbacks.get(id);
+    if (!callback) return undefined;
+    this.callbacks.delete(id);
+    let revoked = 0;
+    for (const token of this.tokens.values()) {
+      if (token.redirectUri !== callback.url || token.revokedAt) continue;
+      token.revokedAt = new Date(at);
+      revoked++;
+    }
+    for (const [hash, code] of this.oauthCodes) if (code.redirectUri === callback.url) this.oauthCodes.delete(hash);
+    return { callback, revoked };
+  }
+
+  async saveCallbackGrant(grant: PersonalToken & { redirectUri: string }) {
+    if (![...this.callbacks.values()].some((c) => c.url === grant.redirectUri)) return false;
+    this.tokens.set(grant.id, structuredClone(grant));
+    return true;
   }
 
   async saveOAuthCode(code: OAuthCode) {
