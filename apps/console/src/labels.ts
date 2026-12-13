@@ -89,6 +89,7 @@ export function auditTone(action: AuditAction): TagType {
     case "app.rollback":
     case "app.unpublish":
     case "app.visibility":
+    case "confirmation.create":
     case "app.transfer":
     case "secret.set":
     case "password.reset":
@@ -109,6 +110,9 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "release.finish": "发布结束",
   "app.unpublish": "下线",
   "app.visibility": "修改可见范围",
+  "confirmation.create": "发起确认",
+  "confirmation.approve": "确认操作",
+  "confirmation.reject": "拒绝操作",
   "secret.set": "设置密钥",
   "secret.delete": "删除密钥",
   "app.disable": "停用",
@@ -155,6 +159,16 @@ function audienceText(raw: unknown): string {
   return `:${items.slice(0, 6).join("、")}${items.length > 6 ? ` 等 ${items.length} 项` : ""}`;
 }
 
+export const OPERATION = { unpublish: "下线", rollback: "回滚", visibility: "修改可见范围" } as const;
+
+const visibilityText = (v: unknown) => VISIBILITY[v as Visibility] ?? String(v);
+
+/** 由 agent 发起的操作:标出是哪个 agent,以及有没有经过本人确认 */
+function byAgent(d: Record<string, unknown>): string {
+  if (d.confirmationId) return `(${d.agent ? `${String(d.agent)} 发起,` : ""}本人确认)`;
+  return d.agent ? `(${String(d.agent)})` : "";
+}
+
 /** 审计记录的细节,写成一句话 */
 export function auditDetail(e: AuditEvent): string {
   const d = e.detail;
@@ -162,7 +176,20 @@ export function auditDetail(e: AuditEvent): string {
     case "app.publish":
       return `版本 ${shortVersion(d.version)}${d.revived ? ",重新发布已下线的应用" : ""}`;
     case "app.rollback":
-      return `从版本 ${shortVersion(d.fromVersion)} 回到 ${shortVersion(d.toVersion)}`;
+      return `从版本 ${shortVersion(d.fromVersion)} 回到 ${shortVersion(d.toVersion)}${byAgent(d)}`;
+    case "app.unpublish":
+      return byAgent(d);
+    case "confirmation.create":
+    case "confirmation.approve":
+    case "confirmation.reject": {
+      const change =
+        d.operation === "visibility"
+          ? `:${visibilityText(d.from)} → ${visibilityText(d.to)}`
+          : d.operation === "rollback"
+            ? `:从版本 ${shortVersion(d.from)} 回到 ${shortVersion(d.to)}`
+            : "";
+      return `${OPERATION[d.operation as keyof typeof OPERATION] ?? String(d.operation)}${change}${d.agent ? `(${String(d.agent)})` : ""}`;
+    }
     case "release.finish": {
       const state = STATE[d.state as ReleaseState]?.[0] ?? String(d.state);
       const what = d.kind === "rollback" ? "回滚" : "发布";
@@ -170,11 +197,12 @@ export function auditDetail(e: AuditEvent): string {
     }
     case "app.visibility":
       return (
-        `${VISIBILITY[d.from as Visibility] ?? d.from} → ${VISIBILITY[d.to as Visibility] ?? d.to}` +
+        `${visibilityText(d.from)} → ${visibilityText(d.to)}` +
         (d.source === "app.yaml" ? "(发布时按 app.yaml 设置)" : "") +
         audienceText(d.audience) +
         (d.byManager ? "(上级修改)" : "") +
-        (d.byAdmin ? "(管理员修改)" : "")
+        (d.byAdmin ? "(管理员修改)" : "") +
+        byAgent(d)
       );
     case "secret.set":
     case "secret.delete":

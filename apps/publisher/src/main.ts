@@ -404,6 +404,8 @@ const shutdown = createShutdown({
   log: (m) => server.log.error(m),
 });
 exitOnSignals(shutdown);
+// 上次确认后执行到一半就退出的确认单记为失败。要在接受请求之前做,不然会把刚确认、正在执行的也算进去
+await service.failInterruptedConfirmations();
 await server.listen({ port: config.PORT, host: config.HOST });
 
 // 写入登录网关的 Traefik 配置,并让已有应用的域名都挂上网关。失败只记日志并定时重试,不让 Ferry 退出

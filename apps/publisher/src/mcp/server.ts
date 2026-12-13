@@ -21,7 +21,9 @@ export function agentGuide(consoleUrl: string): string {
  * 给 agent 用的 MCP 工具。每个请求按当前登录用户建一个实例,
  * 所以工具里拿不到、也不需要任何平台凭据。
  */
-export function createMcpServer(service: PublisherService, user: User, version = "0.0.0"): McpServer {
+export function createMcpServer(service: PublisherService, caller: User, version = "0.0.0"): McpServer {
+  // 经 MCP 来的一律是 agent:身份里没有令牌名称时(开发用的请求头)也要走两步确认
+  const user: User = { ...caller, agent: caller.agent ?? "agent" };
   const server = new McpServer({ name: "ferry", version }, { instructions: agentGuide(service.consoleUrl()) });
 
   server.registerTool(
@@ -72,7 +74,8 @@ export function createMcpServer(service: PublisherService, user: User, version =
   server.registerTool(
     "get_publish_status",
     {
-      description: "查询一次发布的进度。done 为 false 时隔几秒再查;结束后按 nextAction 操作。",
+      description: "查询一次发布的进度。done 为 false 时隔几秒再查;结束后按 nextAction 操作。" +
+        "第一次上线后如果有 confirmation,要把里面的 confirmUrl 发给用户,由他确认后可见范围才会扩大。",
       inputSchema: { releaseId: z.string() },
     },
     ({ releaseId }) => respond(() => service.status(user, releaseId)),
@@ -112,7 +115,8 @@ export function createMcpServer(service: PublisherService, user: User, version =
     "set_visibility",
     {
       description:
-        "修改应用的可见范围,立即生效。只在用户明确要求时调用。" +
+        "修改应用的可见范围。只在用户明确要求时调用。缩小时立即生效;" +
+        "扩大时(self < department < company,从 custom 改为 department 或 company 也算)" + CONFIRM_HINT +
         "这里只能设三档;只给某些部门或某几个人看(list_my_apps 里 visibility 为 custom,即“指定范围”)只能由用户在 Ferry 控制台的应用详情页设置," +
         "用户要这样设时请他去控制台;这里改成三档之一会替换掉指定范围。应用上线后可见范围以这里(和网页控制台)的设置为准," +
         "发布时 app.yaml 里的 visibility 不再起作用;改完后把 app.yaml 也改成一致,免得以后混淆。",
@@ -132,7 +136,8 @@ export function createMcpServer(service: PublisherService, user: User, version =
       description:
         "把应用恢复到上一个上线过的版本。只在用户明确要求“回到上一个版本”时调用。" +
         "只恢复代码,不恢复数据库:旧代码会跑在新版本迁移过的数据库上,这一点要告诉用户。" +
-        "返回 releaseId 以及 from/to 两个版本的上线时间,之后用 get_publish_status 查询进度。" +
+        CONFIRM_HINT +
+        "from/to 是两个版本的上线时间,告诉用户;确认后 get_confirmation 返回 releaseId,再用 get_publish_status 查询进度。" +
         "回滚一次后再回滚,会回到回滚前的版本,不会更早。",
       inputSchema: { name: z.string().describe("应用名") },
     },
@@ -143,7 +148,7 @@ export function createMcpServer(service: PublisherService, user: User, version =
     "unpublish_app",
     {
       description:
-        "下线应用:访问地址立即失效,同事都无法再访问。只在用户明确要求下线时调用,调用前先向用户确认。" +
+        "下线应用:下线后访问地址立即失效,同事都无法再访问。只在用户明确要求下线时调用。" + CONFIRM_HINT +
         "数据库会停止,但数据保留;应用名仍归用户所有,以后对同名应用重新走一遍 prepare_app、上传、publish_app 即可恢复,原来的数据还在。" +
         "要告诉用户:长期不用的已下线应用,平台管理员可能会彻底删除,删除后数据无法恢复。",
       inputSchema: { name: z.string().describe("应用名") },
@@ -151,8 +156,24 @@ export function createMcpServer(service: PublisherService, user: User, version =
     ({ name }) => respond(() => service.unpublish(user, name)),
   );
 
+  server.registerTool(
+    "get_confirmation",
+    {
+      description:
+        "查询一张确认单的结果:用户在网页上处理好之后调用。status 为 pending 待确认、done 已执行、failed 执行失败、" +
+        "rejected 用户拒绝、expired 已过期、invalid 应用有变化已作废;按 nextAction 操作,把结果告诉用户。",
+      inputSchema: { confirmationId: z.string().describe("发起操作时返回的 confirmationId") },
+    },
+    ({ confirmationId }) => respond(() => service.confirmation(user, confirmationId)),
+  );
+
   return server;
 }
+
+/** 需要用户在网页上确认的操作,工具描述里共用的一句 */
+const CONFIRM_HINT =
+  "不会马上执行:返回 needsConfirmation 和 confirmUrl,把链接发给用户,由他本人在浏览器里确认后才执行(10 分钟内有效);" +
+  "不要自己打开链接或代替用户点确认。用户处理后用 get_confirmation 查结果。";
 
 async function respond(fn: () => Promise<unknown>) {
   try {

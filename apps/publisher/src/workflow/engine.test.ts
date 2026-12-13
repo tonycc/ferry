@@ -180,10 +180,10 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       expect(failed.error?.hint).toContain(hint);
     });
 
-    it("可见范围:上线前按 app.yaml,上线后以控制台为准,app.yaml 不同时忽略并提醒 agent", async () => {
+    it("可见范围:首次上线仅自己可见,上线后以控制台为准,不看 app.yaml", async () => {
       const { service, publish, startPublish } = setup();
       expect((await publish("v1", "visibility: department\n")).state).toBe("LIVE");
-      expect((await service.appDetail(alice, "ledger")).visibility).toBe("department");
+      expect((await service.appDetail(alice, "ledger")).visibility).toBe("self");
 
       await service.setVisibility(alice, "ledger", "company");
       const { releaseId } = await startPublish("v2", "visibility: self\n");
@@ -443,12 +443,14 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       expect(adapters.notifier.sent.at(-1)?.message).toContain("发布失败");
     });
 
-    it("对全公司开放不需要审批,直接上线", async () => {
+    it("app.yaml 写全公司:不需要审批,上线后负责人确认就对全公司开放", async () => {
       const { service, publish } = setup();
 
       const view = await publish("v1", "visibility: company\n");
 
       expect(view.state).toBe("LIVE");
+      expect(await canSee(service, carol, "ledger.apps.test")).toBe(false);
+      await service.approveConfirmation(alice, view.confirmation!.confirmationId);
       expect(await canSee(service, carol, "ledger.apps.test")).toBe(true);
     });
   });
@@ -559,7 +561,8 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
   describe("管理员停用", () => {
     it("停用后:停止服务、拒绝访问、禁止发布;恢复后可用", async () => {
       const { adapters, service, publish } = setup();
-      await publish("v1", "visibility: department\n");
+      await publish("v1");
+      await service.setVisibility(alice, "ledger", "department");
       expect(await canSee(service, bob, "ledger.apps.test")).toBe(true);
 
       await service.disableApp(admin, "ledger", "存放了客户隐私数据");
@@ -905,7 +908,8 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
   describe("下线", () => {
     it("下线后无法访问、数据库停止、不占名额;重新发布即恢复,数据库重新启动并注入连接串", async () => {
       const { adapters, service, store, publish } = setup();
-      await publish("v1", "visibility: department\n");
+      await publish("v1");
+      await service.setVisibility(alice, "ledger", "department");
       expect(await canSee(service, bob, "ledger.apps.test")).toBe(true);
 
       const view = await service.unpublish(alice, "ledger");

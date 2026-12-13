@@ -95,6 +95,7 @@ describe.each(storeCases("ferry_test_transfer"))("存储:$name", (c) => {
     it("负责人转给别的部门的同事:操作权限、可见范围、上级都改按新负责人,原负责人什么都不剩", async () => {
       const { service, adapters, publish, canSee, auditOf } = setup();
       const { version } = await publish(dave);
+      await service.setVisibility(dave, "ledger", "department");
       await service.setSecret(dave, "ledger", "LLM_API_KEY", "sk-test");
       expect(await canSee(bob)).toBe(true); // 财务部是应付组的上级部门
       expect(await canSee(carol)).toBe(false);

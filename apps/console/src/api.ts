@@ -132,6 +132,26 @@ export interface ReleaseView {
   error?: { stage: ReleaseState; type: string; message: string; logs?: string; hint?: string };
 }
 
+/** agent 发起、等负责人确认的操作(任务 3.13) */
+export type Confirmation = {
+  confirmationId: string;
+  app: string;
+  agent?: string;
+  status: "pending" | "executing" | "done" | "failed" | "rejected" | "expired" | "invalid";
+  expiresAt: string;
+  /** 作废或执行失败的原因 */
+  reason?: string;
+} & (
+  | { operation: "unpublish" }
+  | { operation: "rollback"; from: VersionRef; to: VersionRef }
+  | { operation: "visibility"; from: Visibility; to: Visibility }
+);
+
+export interface VersionRef {
+  version: string;
+  publishedAt: string;
+}
+
 export interface AdminAppView extends AppView {
   ownerId: string;
   ownerName: string;
@@ -153,6 +173,9 @@ export type AuditAction =
   | "release.finish"
   | "app.unpublish"
   | "app.visibility"
+  | "confirmation.create"
+  | "confirmation.approve"
+  | "confirmation.reject"
   | "secret.set"
   | "secret.delete"
   | "app.disable"

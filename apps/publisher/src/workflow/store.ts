@@ -1,6 +1,7 @@
 import type { Manifest, Visibility } from "@ferry/manifest";
 import type { AccessBatch, AccessStore } from "../access/log";
 import type { ReleaseFact } from "../analytics/metrics";
+import { confirmationKey, staleReason, type ConfirmationRecord, type ConfirmationResult } from "./confirmation";
 import { isTerminal, type ReleaseState } from "./states";
 
 /**
@@ -24,7 +25,7 @@ export interface AppRecord {
    */
   audience?: Audience;
   /**
-   * 为 true 时可见范围以控制台(或 agent 的 set_visibility)为准,发布时不再用 app.yaml 里的值。
+   * 为 true 时可见范围以控制台(或 agent 的 set_visibility)为准,发布时不再看 app.yaml 里的值。
    * 应用第一次上线或负责人改过可见范围后变为 true
    */
   visibilityPinned?: boolean;
@@ -63,6 +64,8 @@ export interface ReleaseRecord {
   kind: "publish" | "rollback";
   appName: string;
   ownerId: string;
+  /** 发起的 agent:个人令牌或浏览器授权的名称;在网页上发起的没有 */
+  agent?: string;
   /** 这次发布使用的代码包版本 */
   version: string;
   manifest: Manifest;
@@ -111,7 +114,10 @@ export type StartReleaseResult =
 
 export type MarkUnpublishedResult =
   | { ok: true; app: AppRecord; alreadyDone: boolean; firstAttempt: boolean }
-  | { ok: false; reason: "not_found" | "in_progress" };
+  | { ok: false; reason: "not_found" | "in_progress" | "stale" };
+
+/** 执行确认单时传:应用的状态和负责人必须仍和发起时一样(见 confirmation.ts 的 staleReason) */
+export type ExpectedApp = Pick<ConfirmationRecord, "ownerId" | "snapshot">;
 
 export type TransferAppResult =
   | { ok: true; app: AppRecord }
@@ -138,14 +144,21 @@ export interface Store extends AccessStore {
    */
   saveApp(app: AppRecord): Promise<void>;
   /** 单独修改应用的可见范围(负责人或首次上线按 app.yaml 设置时) */
-  /** audience 不传时保留原来的名单 */
-  setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience): Promise<void>;
+  /** audience 不传时保留原来的名单。传了 expected 时原子地核对应用没有变化,变了就不改并返回 false */
+  setAppVisibility(
+    name: string,
+    visibility: AppVisibility,
+    pinned: boolean,
+    audience?: Audience,
+    expected?: ExpectedApp,
+  ): Promise<boolean>;
   /** 设置或清除停用状态 */
   setAppDisabled(name: string, disabled: AppRecord["disabled"]): Promise<void>;
   /**
    * 原子地检查没有进行中的发布单并将应用标记为已下线,防止下线与发布并发交叉。
+   * 传了 expected 时应用和它不一样就不标记(stale)
    */
-  markAppUnpublished(appName: string, ownerId: string, at: Date): Promise<MarkUnpublishedResult>;
+  markAppUnpublished(appName: string, ownerId: string, at: Date, expected?: ExpectedApp): Promise<MarkUnpublishedResult>;
   /**
    * 转交负责人:原子地确认负责人仍是 expectedOwnerId、没有进行中的发布单、(应用在线时)新负责人的在线应用没满,
    * 再改负责人,并删掉这个应用还没用过的上传凭据(原负责人手里的上传地址随之作废)。
@@ -156,7 +169,7 @@ export interface Store extends AccessStore {
     toOwnerId: string,
     options: { expectedOwnerId: string; maxActiveByOwner: number },
   ): Promise<TransferAppResult>;
-  /** 删除应用和它的全部发布记录、上传凭据、密钥、访问记录(管理员删除应用时);之后应用名可以被重新使用 */
+  /** 删除应用和它的全部发布记录、上传凭据、密钥、访问记录、确认单(管理员删除应用时);之后应用名可以被重新使用 */
   deleteApp(name: string): Promise<void>;
 
   getRelease(id: string): Promise<ReleaseRecord | undefined>;
@@ -202,6 +215,21 @@ export interface Store extends AccessStore {
   /** 清理已过期且从未上传过代码包的废弃上传凭据(已收到代码包的保留记录,以区分“未上传”与“代码包过期被清理”) */
   deleteExpiredUploads(now: Date): Promise<number>;
 
+  /**
+   * 写入确认单。同一个操作(confirmationKey 相同)有还没处理、没过期的时不写,返回原来那一张。
+   * 检查和写入是原子的,并发发起也只有一张
+   */
+  createConfirmation(record: ConfirmationRecord, now: Date): Promise<{ confirmation: ConfirmationRecord; created: boolean }>;
+  getConfirmation(id: string): Promise<ConfirmationRecord | undefined>;
+  /** 首次发布上线时生成的那一张 */
+  getConfirmationByRelease(releaseId: string): Promise<ConfirmationRecord | undefined>;
+  /** 原子地确认(executing)或拒绝。已经处理过、已过期时返回 undefined:一张只能用一次 */
+  decideConfirmation(id: string, state: "executing" | "rejected", at: Date): Promise<ConfirmationRecord | undefined>;
+  /** 记下执行结果 */
+  finishConfirmation(id: string, state: "done" | "failed", result: ConfirmationResult): Promise<void>;
+  /** 启动时调用:上次执行到一半 Ferry 就退出了的,记为失败。返回张数 */
+  failInterruptedConfirmations(message: string): Promise<number>;
+
   /** 按名称排序 */
   listSecrets(appName: string): Promise<SecretRecord[]>;
   /**
@@ -224,6 +252,7 @@ export class MemoryStore implements Store {
   private releaseSeqs = new Map<string, number>();
   private uploads = new Map<string, UploadTicket>();
   private secrets = new Map<string, SecretRecord>();
+  private confirmations = new Map<string, ConfirmationRecord>();
   /** 按天的访问记录,键为 应用\0日期\0用户 */
   private accessDays = new Map<string, { appName: string; day: string }>();
   private lastAccessed = new Map<string, Date>();
@@ -332,22 +361,26 @@ export class MemoryStore implements Store {
     this.emit({ kind: "app", appName: app.name, host });
   }
 
-  async setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience) {
+  async setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience, expected?: ExpectedApp) {
     const host = await this.withLock(`app:${name}`, async () => {
       const current = this.apps.get(name);
       if (!current) throw new Error(`应用 ${name} 不存在`);
+      if (expected && staleReason(expected, current)) return undefined;
       current.visibility = visibility;
       if (audience) current.audience = structuredClone(audience);
       current.visibilityPinned = pinned ? true : undefined;
       return current.host;
     });
+    if (host === undefined) return false;
     this.emit({ kind: "app", appName: name, host });
+    return true;
   }
 
-  async markAppUnpublished(appName: string, ownerId: string, at: Date): Promise<MarkUnpublishedResult> {
+  async markAppUnpublished(appName: string, ownerId: string, at: Date, expected?: ExpectedApp): Promise<MarkUnpublishedResult> {
     const result = await this.withLock(`app:${appName}`, async (): Promise<MarkUnpublishedResult> => {
       const current = this.apps.get(appName);
       if (!current || current.ownerId !== ownerId) return { ok: false, reason: "not_found" };
+      if (expected && staleReason(expected, current)) return { ok: false, reason: "stale" };
       if (current.unpublishedAt && !current.platform.appId) {
         return { ok: true, app: copy(current), alreadyDone: true, firstAttempt: false };
       }
@@ -465,6 +498,7 @@ export class MemoryStore implements Store {
       }
       for (const [key, upload] of this.uploads) if (upload.appName === name) this.uploads.delete(key);
       for (const [key, secret] of this.secrets) if (secret.appName === name) this.secrets.delete(key);
+      for (const [key, c] of this.confirmations) if (c.appName === name) this.confirmations.delete(key);
       for (const [key, entry] of this.accessDays) if (entry.appName === name) this.accessDays.delete(key);
       this.lastAccessed.delete(name);
       return existed ? host : undefined;
@@ -623,6 +657,53 @@ export class MemoryStore implements Store {
       }
     }
     return deleted;
+  }
+
+  async createConfirmation(record: ConfirmationRecord, now: Date) {
+    return this.withLock(`app:${record.appName}`, async () => {
+      if (!this.apps.has(record.appName)) throw new Error(`应用 ${record.appName} 不存在`);
+      const key = confirmationKey(record);
+      const pending = [...this.confirmations.values()].find(
+        (c) => c.appName === record.appName && c.state === "pending" && c.expiresAt > now && confirmationKey(c) === key,
+      );
+      if (pending) return { confirmation: copy(pending), created: false };
+      this.confirmations.set(record.id, copy(record));
+      return { confirmation: copy(record), created: true };
+    });
+  }
+
+  async getConfirmation(id: string) {
+    return copy(this.confirmations.get(id));
+  }
+
+  async getConfirmationByRelease(releaseId: string) {
+    return copy([...this.confirmations.values()].find((c) => c.sourceReleaseId === releaseId));
+  }
+
+  async decideConfirmation(id: string, state: "executing" | "rejected", at: Date) {
+    const current = this.confirmations.get(id);
+    if (!current || current.state !== "pending" || current.expiresAt <= at) return undefined;
+    current.state = state;
+    current.decidedAt = new Date(at);
+    return copy(current);
+  }
+
+  async finishConfirmation(id: string, state: "done" | "failed", result: ConfirmationResult) {
+    const current = this.confirmations.get(id);
+    if (!current || current.state !== "executing") return;
+    current.state = state;
+    current.result = copy(result);
+  }
+
+  async failInterruptedConfirmations(message: string) {
+    let count = 0;
+    for (const c of this.confirmations.values()) {
+      if (c.state !== "executing") continue;
+      c.state = "failed";
+      c.result = { message };
+      count++;
+    }
+    return count;
   }
 
   async listSecrets(appName: string) {

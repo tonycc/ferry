@@ -3,6 +3,7 @@ import type { Adapters, Archive } from "../adapters/types";
 import { memoryAuditLog, type AuditLog } from "../audit/log";
 import type { Alerts } from "../alerts";
 import { deployFailure, healthFailure, migrationFailure, scanFailure } from "./failures";
+import { openConfirmation, widens } from "./confirmation";
 import { continuesFixRun, isTerminal, stepOrder, type ReleaseState, type StepState } from "./states";
 import { RESERVED_ENV_NAMES, type SecretBox } from "../secrets";
 import type { TemplateLibrary } from "../templates";
@@ -23,6 +24,7 @@ export interface EngineConfig {
   consoleUrl?: string;
   /** 给平台管理员的告警(发布连续失败、备份失败、平台问题);不传时不告警 */
   alerts?: Alerts;
+  now?: () => Date;
 }
 
 type StepResult =
@@ -178,18 +180,11 @@ export class Engine {
         app.platform.domainAttached = true;
         await this.store.saveApp(app);
       }
-      // 应用上线之前,可见范围按 app.yaml;上线之后以控制台为准(见 AppRecord.visibilityPinned)
-      if (!app.visibilityPinned && app.visibility !== manifest.visibility) {
-        const from = app.visibility;
-        app.visibility = manifest.visibility;
+      // 首次上线先只有负责人能看,app.yaml 里更大的可见范围上线后由负责人确认(见 goLive)。
+      // 3.13 以前发布失败的应用,可见范围可能已经按 app.yaml 改过,在部署之前收回
+      if (!app.visibilityPinned && app.visibility !== "self") {
+        app.visibility = "self";
         await this.store.saveApp(app);
-        // 第一次上线前按 app.yaml 改的可见范围也要留记录(比如一上线就对全公司开放),操作人是发布的人
-        await this.audit.record(release.ownerId, "app.visibility", app, {
-          from,
-          to: manifest.visibility,
-          source: "app.yaml",
-          releaseId: release.id,
-        });
       }
       return { kind: "next" };
     },
@@ -320,13 +315,36 @@ export class Engine {
 
   private async goLive(release: ReleaseRecord): Promise<void> {
     const app = await this.app(release);
+    const firstLive = !app.visibilityPinned;
     app.liveVersion = release.version;
+    if (firstLive) {
+      app.visibility = "self";
+      // 在发布单变成 LIVE 之前生成:agent 查到上线时就要能拿到确认链接
+      await this.confirmManifestVisibility(app, release);
+    }
     app.visibilityPinned = true;
     await this.store.saveApp(app);
     release.url = `${this.config.appsUrlScheme ?? "https"}://${app.host}`;
     await this.transition(release, "LIVE");
     await this.recordFinish(release);
     await this.adapters.notifier.notify(release.ownerId, `应用 ${app.name} 已发布: ${release.url}`);
+  }
+
+  /** 首次上线:app.yaml 里写的可见范围比“仅自己”大时,生成确认单等负责人确认。生成不了不影响上线,agent 可以用 set_visibility 发起 */
+  private async confirmManifestVisibility(app: AppRecord, release: ReleaseRecord): Promise<void> {
+    const to = release.manifest.visibility;
+    if (!widens(app.visibility, to)) return;
+    try {
+      await openConfirmation(this.store, this.audit, {
+        app,
+        change: { operation: "visibility", from: app.visibility, to },
+        agent: release.agent,
+        sourceReleaseId: release.id,
+        now: (this.config.now ?? (() => new Date()))(),
+      });
+    } catch (err) {
+      console.error(`应用 ${app.name} 已上线,但生成可见范围的确认单失败`, err);
+    }
   }
 
   private async fail(release: ReleaseRecord, failure: Failure): Promise<void> {

@@ -10,14 +10,22 @@ export interface User {
   departments: string[];
   /** 平台管理员(ADMIN_USERS 里的人,或在控制台设为管理员的在职人员):管理全部应用、人员和部门 */
   isAdmin: boolean;
+  /**
+   * 请求带着令牌时有值:令牌或浏览器授权的名称,表示是 agent 在代这个人操作。
+   * 下线、回滚、扩大可见范围这时只能发起,要本人在网页上确认(见 workflow/confirmation.ts)
+   */
+  agent?: string;
 }
+
+/** 本人在网页上操作 */
+export type WebUser = User & { agent?: undefined };
 
 /**
  * 请求从哪个入口进来。每个入口只认一种凭据:
  * - mcp:只认个人令牌(agent 用)。
  * - api:个人令牌,或浏览器的登录 cookie;用 cookie 做修改操作时,还要求请求来自 Ferry 自己的页面。
- * - console:只认浏览器的登录 cookie,不认个人令牌。用于应用密钥:密钥的值只能由员工本人在网页上填写,
- *   不能经过 agent(agent 拿着个人令牌)。
+ * - console:只认浏览器的登录 cookie,不认个人令牌。用于不能经过 agent 的操作:填写应用密钥、处理确认单、
+ *   管理员停用和删除应用等。
  * 访问员工应用(登录网关)不走这里,见 gateway/gateway.ts。
  */
 export type Channel = "api" | "mcp" | "console";
@@ -66,9 +74,9 @@ export function createIdentity(options: IdentityOptions): IdentityResolver {
     }
     if (authorization) {
       const token = authorization.match(/^Bearer\s+(\S+)$/i)?.[1];
-      const userId = token && auth ? await auth.tokenUser(token) : undefined;
-      if (!userId) throw unauthenticated("个人令牌无效、已作废,或本人已离职");
-      return user(userId);
+      const owner = token && auth ? await auth.tokenUser(token) : undefined;
+      if (!owner) throw unauthenticated("个人令牌无效、已作废,或本人已离职");
+      return { ...(await user(owner.userId)), agent: owner.label };
     }
 
     if (channel === "api" || channel === "console") {
