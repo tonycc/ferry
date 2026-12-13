@@ -1,6 +1,7 @@
 # 让 agent 接入 Ferry
 
 员工用自己的 AI agent(Claude Code、Antigravity 或其他支持 MCP 的 agent)做应用,由 agent 通过 Ferry 发布到公司服务器。
+云端 agent(如 dsh-work)的开发者看 [云端 agent 接入 Ferry](cloud-agent-integration.md)。
 接入只需要做一次,有两种方式:
 
 - **浏览器授权**:agent 的配置里只写 Ferry 的地址,第一次连接时在打开的网页上登录、点“允许”,不用手动填令牌。
@@ -184,8 +185,7 @@ agent 连上 Ferry 时会收到一份使用说明(何时向你确认、如何打
   `/mcp` 没带令牌时返回 401 和 `WWW-Authenticate`,agent 据此找到元数据、自己注册、打开授权页;换到的令牌就是个人令牌。
   回调地址只接受本机(`127.0.0.1`、`localhost`),以及平台管理员在控制台“Agent 接入”页添加的云端 agent 的 https 地址
   (完整匹配,包括端口;规则在 [callbacks.ts](../apps/publisher/src/auth/callbacks.ts))。云端 agent 在各处显示管理员填的名称;
-  从名单里删除后,用这个地址的授权立即作废。云端 agent 的回调地址收到授权码后,不要马上再跳到别的域名:
-  授权页的 `form-action` 只放行回调地址自己的来源,Chrome 会连后续的跳转一起拦。已验证:WorkBuddy 5.12(在 MCP 设置里点授权按钮发起,不会自动打开浏览器)、
+  从名单里删除后,用这个地址的授权立即作废。云端 agent 怎么接入、怎么验收见 [cloud-agent-integration.md](cloud-agent-integration.md)。已验证:WorkBuddy 5.12(在 MCP 设置里点授权按钮发起,不会自动打开浏览器)、
   MCP 官方 SDK 的客户端。已知 Antigravity(`agy`)不支持:配置里没有令牌时它直接忽略这个服务。
   换令牌的响应要带 `expires_in`:WorkBuddy 缺省按 0 计算,不带就当作令牌立刻过期。
 - 每次浏览器授权在个人令牌页上是一行;agent 拿到的是访问令牌(1 小时)和刷新令牌(30 天,每次续期换新的),
