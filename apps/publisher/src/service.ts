@@ -3,13 +3,25 @@ import { manifestSchema, parseManifest, type Manifest } from "@ferry/manifest";
 import type { Adapters } from "./adapters/types";
 import { canAccess } from "./authz/decide";
 import { UserError } from "./errors";
-import type { User } from "./identity";
+import type { User, WebUser } from "./identity";
 import type { Engine } from "./workflow/engine";
 import type { TemplateFile, TemplateLibrary, TemplateSummary } from "./templates";
 import { pruneArchives } from "./workflow/retention";
 import { checkArchiveEntries, checkArchiveLayout, hasCustomZipDockerfile, readZipFile, replaceZipDockerfile, zipEntryNames } from "./zip";
+import {
+  audienceKey,
+  confirmationAuditDetail,
+  openConfirmation,
+  snapshotOf,
+  staleReason,
+  widens,
+  type ConfirmationChange,
+  type ConfirmationRecord,
+  type ConfirmationResult,
+  type VersionRef,
+} from "./workflow/confirmation";
 import { isTerminal, type ReleaseState } from "./workflow/states";
-import type { AppRecord, AppVisibility, Audience, ReleaseError, ReleaseRecord, Store, StoreMutation, UploadTicket } from "./workflow/store";
+import type { AppRecord, AppVisibility, Audience, ExpectedApp, ReleaseError, ReleaseRecord, Store, StoreMutation, UploadTicket } from "./workflow/store";
 import { MAX_SECRETS_PER_APP, validateSecretName, validateSecretValue, type SecretBox } from "./secrets";
 import { memoryAuditLog, type AuditLog } from "./audit/log";
 import type { AccessLog } from "./access/log";
@@ -69,6 +81,42 @@ export interface ReleaseView {
   nextAction: string;
   /** 发布时需要 agent 知道、但不影响发布的情况(如 app.yaml 的可见范围被忽略) */
   notice?: string;
+  /** 首次上线、app.yaml 的可见范围比“仅自己”大时生成的确认单 */
+  confirmation?: ConfirmationView;
+}
+
+/**
+ * 确认单的状态。pending 等负责人确认;executing 已确认、正在执行;done、failed 执行的结果;
+ * rejected 已拒绝;expired 过期没处理;invalid 发起后应用变了,作废
+ */
+export type ConfirmationStatus = ConfirmationRecord["state"] | "expired" | "invalid";
+
+/** 一张确认单(任务 3.13)。agent 和确认页看到的一样 */
+export interface ConfirmationView {
+  confirmationId: string;
+  app: string;
+  /** 要做的操作,以及改前改后的值(下线没有) */
+  operation: ConfirmationChange["operation"];
+  from?: unknown;
+  to?: unknown;
+  /** 发起的 agent:令牌或浏览器授权的名称 */
+  agent?: string;
+  status: ConfirmationStatus;
+  /** 负责人确认用的网页 */
+  confirmUrl: string;
+  createdAt: string;
+  expiresAt: string;
+  /** 作废或执行失败的原因 */
+  reason?: string;
+  /** 回滚确认后的发布单 */
+  releaseId?: string;
+  /** 写给 agent 的下一步指引 */
+  nextAction: string;
+}
+
+/** agent 发起需要确认的操作时返回:应用还没有任何变化 */
+export interface NeedsConfirmation extends ConfirmationView {
+  needsConfirmation: true;
 }
 
 export interface AppView {
@@ -141,8 +189,8 @@ export interface ReleaseSummary {
 
 /** 回滚时返回:发起的回滚发布单,以及从哪个版本回到哪个版本(用上线时间让用户分辨) */
 export interface RollbackView extends ReleaseView {
-  from: { version: string; publishedAt: string };
-  to: { version: string; publishedAt: string };
+  from: VersionRef;
+  to: VersionRef;
 }
 
 /** 管理员查看的一条审计记录 */
@@ -499,6 +547,7 @@ export class PublisherService {
       kind: "publish",
       appName: initialApp.name,
       ownerId: user.id,
+      ...(user.agent !== undefined ? { agent: user.agent } : {}),
       version: input.version,
       manifest,
       state: "PENDING",
@@ -534,6 +583,10 @@ export class PublisherService {
         `app.yaml 里的 visibility(${manifest.visibility})和应用当前的可见范围(${app.visibility})不同,已忽略:` +
         `应用上线后可见范围以控制台为准。请把 app.yaml 的 visibility 改成 ${app.visibility};` +
         "用户要改可见范围时用 set_visibility";
+    } else if (!app.visibilityPinned && manifest.visibility !== "self") {
+      view.notice =
+        `第一次上线先只有用户自己能打开,app.yaml 里的 visibility(${manifest.visibility})要用户确认后才生效:` +
+        "上线后 get_publish_status 会返回确认链接";
     }
     return view;
   }
@@ -541,7 +594,14 @@ export class PublisherService {
   async status(user: User, releaseId: string): Promise<ReleaseView> {
     const release = await this.store.getRelease(releaseId);
     if (!release || release.ownerId !== user.id) throw new UserError("not_found", "发布单不存在");
-    return toView(release);
+    const view = toView(release);
+    const record = release.state === "LIVE" ? await this.store.getConfirmationByRelease(release.id) : undefined;
+    if (record) {
+      view.confirmation = await this.confirmationView(record);
+      const app = await this.store.getApp(release.appName);
+      view.nextAction += firstLiveNextAction(view.confirmation, app?.visibility);
+    }
+    return view;
   }
 
   /** 负责人本人或他的上级(部门负责人)可以查看 */
@@ -577,17 +637,45 @@ export class PublisherService {
 
   /**
    * 负责人(allowManager 时也可以是他的上级,即部门负责人,或平台管理员)修改可见范围,立即生效(网关每个请求都按它判断);
-   * 之后发布时不再用 app.yaml 里的值。上级或管理员改的时候通知负责人
+   * 之后发布时不再用 app.yaml 里的值。上级或管理员改的时候通知负责人。
+   * agent 缩小可见范围直接生效,扩大时只生成确认单
    */
+  async setVisibility(user: WebUser, appName: string, visibility: AppVisibility, options?: VisibilityOptions): Promise<MyAppView>;
   async setVisibility(
     user: User,
     appName: string,
     visibility: AppVisibility,
-    options: { allowManager?: boolean; audience?: Audience } = {},
+    options?: VisibilityOptions,
+  ): Promise<MyAppView | NeedsConfirmation>;
+  async setVisibility(
+    user: User,
+    appName: string,
+    visibility: AppVisibility,
+    options: VisibilityOptions = {},
+  ): Promise<MyAppView | NeedsConfirmation> {
+    if (user.agent !== undefined) {
+      if (visibility === "custom") throw new UserError("forbidden", "“指定范围”只能由本人在 Ferry 控制台网页上设置");
+      const app = await this.ownApp(user, appName);
+      if (widens(app.visibility, visibility)) {
+        return this.requestConfirmation(user, app, { operation: "visibility", from: app.visibility, to: visibility });
+      }
+      // 按刚才看到的状态改:中间有人在网页上收窄过的话,这次就可能变成扩大,不能直接执行
+      return this.applyVisibility(user, appName, visibility, options, { ownerId: app.ownerId, snapshot: snapshotOf(app) });
+    }
+    return this.applyVisibility(user, appName, visibility, options);
+  }
+
+  private async applyVisibility(
+    user: User,
+    appName: string,
+    visibility: AppVisibility,
+    options: VisibilityOptions,
+    expected?: ExpectedApp,
+    confirmed?: ConfirmationRecord,
   ): Promise<MyAppView> {
     // agent(MCP)只操作本人的应用;控制台上上级也能改
     // allowManager 只在控制台网页上传(个人令牌不传),这时管理员也能改
-    const app = options.allowManager ? await this.viewableApp(user, appName, true) : await this.ownApp(user, appName);
+    const app = options.allowManager && user.agent === undefined ? await this.viewableApp(user, appName, true) : await this.ownApp(user, appName);
     let audience: Audience | undefined;
     if (visibility === "custom") {
       if (!options.audience) throw new UserError("invalid_input", "“指定范围”要选部门或人员");
@@ -598,7 +686,7 @@ export class PublisherService {
     app.visibility = visibility;
     app.visibilityPinned = true;
     if (audience) app.audience = audience;
-    await this.store.setAppVisibility(app.name, visibility, true, audience);
+    if (!(await this.store.setAppVisibility(app.name, visibility, true, audience, expected))) throw staleError();
     if (from !== visibility || audienceChanged) {
       const role = await this.viewerRoleOf(user, app);
       const byManager = role === "manager";
@@ -609,6 +697,8 @@ export class PublisherService {
         ...(audience ? { audience: await this.audienceSummary(audience) } : {}),
         ...(byManager ? { byManager } : {}),
         ...(byAdmin ? { byAdmin } : {}),
+        ...(user.agent !== undefined ? { agent: user.agent } : {}),
+        ...confirmedBy(confirmed),
       });
       if (byManager || byAdmin) {
         const name = (await this.adapters.directory.nameOf(user.id)) ?? user.id;
@@ -636,8 +726,18 @@ export class PublisherService {
   /**
    * 回滚到上一个上线过的版本:只重新部署那个版本的代码并做健康检查,不动数据库,
    * 也不改可见范围等设置。上线过的版本最多保留两个,所以回滚一次之后再回滚,会回到回滚前的版本。
+   * agent 调用时只生成确认单
    */
-  async rollback(user: User, appName: string): Promise<RollbackView> {
+  async rollback(user: WebUser, appName: string): Promise<RollbackView>;
+  async rollback(user: User, appName: string): Promise<RollbackView | NeedsConfirmation>;
+  async rollback(user: User, appName: string): Promise<RollbackView | NeedsConfirmation> {
+    if (user.agent === undefined) return this.startRollback(user, appName);
+    const { app, from, to } = await this.planRollback(user, appName);
+    return this.requestConfirmation(user, app, { operation: "rollback", from, to });
+  }
+
+  /** 检查能不能回滚,找出从哪个版本回到哪个版本 */
+  private async planRollback(user: User, appName: string) {
     this.assertNotUnpublishing(appName);
     const initialApp = await this.ownApp(user, appName);
     if (initialApp.disabled) throw new UserError("forbidden", `应用 ${initialApp.name} 已被管理员停用,不能回滚。请联系平台管理员`);
@@ -661,6 +761,18 @@ export class PublisherService {
         `上一个版本监听的端口(${target.manifest.port})和现在的(${current.manifest.port})不同,不能直接回滚。请修复当前版本后重新发布`,
       );
     }
+    const ref = (r: ReleaseRecord): VersionRef => ({ version: r.version, publishedAt: r.createdAt.toISOString() });
+    return { app: initialApp, target, from: ref(current), to: ref(target) };
+  }
+
+  private async startRollback(user: User, appName: string, confirmed?: ConfirmationRecord): Promise<RollbackView> {
+    const { app: initialApp, target, from, to } = await this.planRollback(user, appName);
+    if (confirmed?.change.operation === "rollback") {
+      const { change } = confirmed;
+      if (staleReason(confirmed, initialApp) || change.from.version !== from.version || change.to.version !== to.version) {
+        throw staleError();
+      }
+    }
 
     this.assertNotUnpublishing(appName);
     const release: ReleaseRecord = {
@@ -668,13 +780,14 @@ export class PublisherService {
       kind: "rollback",
       appName: initialApp.name,
       ownerId: user.id,
+      ...(confirmed?.agent !== undefined ? { agent: confirmed.agent } : {}),
       version: target.version,
       manifest: target.manifest,
       state: "PENDING",
       history: [{ state: "PENDING", at: new Date() }],
       createdAt: new Date(),
     };
-    const started = await this.store.startRelease(release, { expectedLiveVersion: current.version });
+    const started = await this.store.startRelease(release, { expectedLiveVersion: from.version });
     if (!started.ok) {
       if (started.reason === "not_found" || started.reason === "forbidden_owner") {
         throw new UserError("not_found", `应用 ${appName} 不存在`);
@@ -689,15 +802,12 @@ export class PublisherService {
     }
     await this.audit.record(user.id, "app.rollback", started.app, {
       releaseId: release.id,
-      fromVersion: current.version,
-      toVersion: target.version,
+      fromVersion: from.version,
+      toVersion: to.version,
+      ...confirmedBy(confirmed),
     });
     this.schedule(release.id);
-    return {
-      ...toView(release),
-      from: { version: current.version, publishedAt: current.createdAt.toISOString() },
-      to: { version: target.version, publishedAt: target.createdAt.toISOString() },
-    };
+    return { ...toView(release), from, to };
   }
 
   /** 应用的密钥名称和更新时间,不含值 */
@@ -718,7 +828,7 @@ export class PublisherService {
         appName: app.name,
         name,
         ciphertext: this.config.secretBox.encrypt(app.name, name, value),
-        updatedAt: (this.config.now ?? (() => new Date()))(),
+        updatedAt: this.now(),
         updatedBy: user.id,
       },
       MAX_SECRETS_PER_APP,
@@ -740,22 +850,36 @@ export class PublisherService {
   /**
    * 下线:删除部署平台上的应用(访问地址随即失效),停止数据库但保留数据。
    * 应用名仍归负责人所有,重新发布即恢复,原来的数据还在。被管理员停用的应用也可以下线。
+   * agent 调用时只生成确认单;已经下线的(包括上次下线中途出错)不用再确认
    */
-  async unpublish(user: User, appName: string): Promise<AppView> {
-    this.assertNotUnpublishing(appName);
-    if (this.deleting.has(appName)) throw new UserError("conflict", `应用 ${appName} 正在被管理员删除`);
-    this.assertNotTransferring(appName);
+  async unpublish(user: WebUser, appName: string): Promise<AppView>;
+  async unpublish(user: User, appName: string): Promise<AppView | NeedsConfirmation>;
+  async unpublish(user: User, appName: string): Promise<AppView | NeedsConfirmation> {
+    if (user.agent !== undefined) {
+      const app = await this.ownApp(user, appName);
+      if (!app.unpublishedAt) {
+        this.assertIdle(app.name);
+        await this.assertNoRelease(app.name);
+        return this.requestConfirmation(user, app, { operation: "unpublish" });
+      }
+    }
+    return this.applyUnpublish(user, appName);
+  }
+
+  private async applyUnpublish(user: User, appName: string, confirmed?: ConfirmationRecord): Promise<AppView> {
+    this.assertIdle(appName);
     this.unpublishing.add(appName);
     try {
       // 原子地检查没有进行中的发布单并先标记下线(访问立即拒绝);上次下线中途出错时再调用会把剩下的做完,不再重复记审计
-      const marked = await this.store.markAppUnpublished(appName, user.id, new Date());
+      const marked = await this.store.markAppUnpublished(appName, user.id, new Date(), confirmed);
       if (!marked.ok) {
+        if (marked.reason === "stale") throw staleError();
         if (marked.reason === "not_found") throw new UserError("not_found", `应用 ${appName} 不存在`);
         throw new UserError("conflict", `应用 ${appName} 有一次发布还在进行中,请等它结束后再下线`);
       }
       if (marked.alreadyDone) return toAppView(marked.app, this.appUrl(marked.app.host));
       const { app, firstAttempt } = marked;
-      if (firstAttempt) await this.audit.record(user.id, "app.unpublish", app);
+      if (firstAttempt) await this.audit.record(user.id, "app.unpublish", app, confirmedBy(confirmed));
       if (app.platform.appId) await this.adapters.platform.removeApp(app.platform.appId);
       if (app.platform.databaseId) await this.adapters.platform.stopDatabase(app.platform.databaseId);
       app.platform = { ...app.platform, appId: undefined, domainAttached: false };
@@ -765,6 +889,133 @@ export class PublisherService {
       return toAppView(app, this.appUrl(app.host));
     } finally {
       this.unpublishing.delete(appName);
+    }
+  }
+
+  // ---- 两步确认(任务 3.13):agent 发起,负责人在网页上确认后才执行 ----
+
+  private now(): Date {
+    return (this.config.now ?? (() => new Date()))();
+  }
+
+  private async requestConfirmation(user: User, app: AppRecord, change: ConfirmationChange): Promise<NeedsConfirmation> {
+    const record = await openConfirmation(this.store, this.audit, { app, change, agent: user.agent, now: this.now() });
+    return { needsConfirmation: true, ...(await this.confirmationView(record)) };
+  }
+
+  /** 查确认单:只有发起时的负责人(和他的 agent)能看,别人一律当作不存在 */
+  async confirmation(user: User, id: string): Promise<ConfirmationView> {
+    return this.confirmationView(await this.ownConfirmation(user, id));
+  }
+
+  private async ownConfirmation(user: User, id: string): Promise<ConfirmationRecord> {
+    const record = await this.store.getConfirmation(id);
+    if (!record || record.ownerId !== user.id) throw new UserError("not_found", "确认单不存在");
+    return record;
+  }
+
+  /** 本人在网页上确认:重新检查后立即执行,返回带执行结果的确认单 */
+  async approveConfirmation(user: User, id: string): Promise<ConfirmationView> {
+    const record = await this.pendingConfirmation(user, id);
+    // 能预先发现的问题(如正好有一次发布在进行)在这里报错,确认单还留着,等一会儿可以再点
+    this.assertIdle(record.appName);
+    if (record.change.operation === "rollback") await this.planRollback(user, record.appName);
+    if (record.change.operation === "unpublish") await this.assertNoRelease(record.appName);
+
+    const claimed = await this.store.decideConfirmation(record.id, "executing", this.now());
+    if (!claimed) throw new UserError("conflict", "这个请求已经处理过或已过期");
+    const app = { name: claimed.appName, ownerId: claimed.ownerId };
+    await this.audit.record(user.id, "confirmation.approve", app, confirmationAuditDetail(claimed));
+
+    let result: ConfirmationResult = {};
+    let state: "done" | "failed" = "done";
+    try {
+      result = await this.executeConfirmation(user, claimed);
+    } catch (err) {
+      state = "failed";
+      if (!(err instanceof UserError)) console.error(`执行确认单 ${claimed.id} 出错`, err);
+      result = { message: err instanceof UserError ? err.message : "Ferry 或部署平台出错,请联系平台管理员" };
+    }
+    await this.store.finishConfirmation(claimed.id, state, result);
+    return this.confirmationView({ ...claimed, state, result });
+  }
+
+  async rejectConfirmation(user: User, id: string): Promise<ConfirmationView> {
+    const record = await this.pendingConfirmation(user, id);
+    const rejected = await this.store.decideConfirmation(record.id, "rejected", this.now());
+    if (!rejected) throw new UserError("conflict", "这个请求已经处理过或已过期");
+    const app = { name: rejected.appName, ownerId: rejected.ownerId };
+    await this.audit.record(user.id, "confirmation.reject", app, confirmationAuditDetail(rejected));
+    return this.confirmationView(rejected);
+  }
+
+  /** 启动时调用:上次确认后执行到一半 Ferry 就退出了的,记为失败,让 agent 查得到 */
+  async failInterruptedConfirmations(): Promise<number> {
+    return this.store.failInterruptedConfirmations("执行时 Ferry 重启了,可能只完成了一部分。请先看应用现在的状态,需要时重新发起");
+  }
+
+  private async executeConfirmation(user: User, record: ConfirmationRecord): Promise<ConfirmationResult> {
+    const { change, appName } = record;
+    switch (change.operation) {
+      case "unpublish":
+        await this.applyUnpublish(user, appName, record);
+        return {};
+      case "rollback":
+        return { releaseId: (await this.startRollback(user, appName, record)).releaseId };
+      case "visibility":
+        await this.applyVisibility(user, appName, change.to, {}, record, record);
+        return {};
+    }
+  }
+
+  /** 还能处理的确认单。接口只认网页登录,这里再挡一次 agent */
+  private async pendingConfirmation(user: User, id: string): Promise<ConfirmationRecord> {
+    if (user.agent !== undefined) throw new UserError("forbidden", "只能由本人在 Ferry 网页上确认或拒绝");
+    const record = await this.ownConfirmation(user, id);
+    const { status, reason } = await this.confirmationStatus(record);
+    if (status === "pending") return record;
+    if (status === "expired") throw new UserError("conflict", "这个请求已经过期");
+    if (status === "invalid") throw new UserError("conflict", `这个请求已经作废:${reason}`);
+    throw new UserError("conflict", "这个请求已经处理过");
+  }
+
+  private async confirmationStatus(record: ConfirmationRecord): Promise<{ status: ConfirmationStatus; reason?: string }> {
+    if (record.state !== "pending") return { status: record.state, reason: record.result?.message };
+    if (record.expiresAt <= this.now()) return { status: "expired" };
+    const reason = staleReason(record, await this.store.getApp(record.appName));
+    return reason ? { status: "invalid", reason } : { status: "pending" };
+  }
+
+  private async confirmationView(record: ConfirmationRecord): Promise<ConfirmationView> {
+    const { status, reason } = await this.confirmationStatus(record);
+    const { operation, ...values } = record.change;
+    const releaseId = record.result?.releaseId;
+    return {
+      confirmationId: record.id,
+      app: record.appName,
+      operation,
+      ...values,
+      ...(record.agent !== undefined ? { agent: record.agent } : {}),
+      status,
+      confirmUrl: `${this.consoleUrl()}/confirmations/${record.id}`,
+      createdAt: record.createdAt.toISOString(),
+      expiresAt: record.expiresAt.toISOString(),
+      ...(reason ? { reason } : {}),
+      ...(releaseId ? { releaseId } : {}),
+      nextAction: confirmationNextAction(status, record.change),
+    };
+  }
+
+  private assertIdle(appName: string): void {
+    this.assertNotUnpublishing(appName);
+    if (this.deleting.has(appName)) throw new UserError("conflict", `应用 ${appName} 正在被管理员删除`);
+    this.assertNotTransferring(appName);
+  }
+
+  private async assertNoRelease(appName: string): Promise<void> {
+    const releases = await this.store.listReleaseSummaries(appName);
+    if (releases.some((r) => !isTerminal(r.state))) {
+      throw new UserError("conflict", `应用 ${appName} 有一次发布还在进行中,请等它结束`);
     }
   }
 
@@ -799,7 +1050,7 @@ export class PublisherService {
    * 先写停用标记再停服务,这样正在进行的发布会在下一步检查时自行终止。
    */
   async disableApp(admin: User, appName: string, reason?: string): Promise<void> {
-    requireAdmin(admin);
+    requireAdminOnWeb(admin);
     if (this.deleting.has(appName)) return;
     const app = await this.store.getApp(appName);
     if (!app) throw new UserError("not_found", `应用 ${appName} 不存在`);
@@ -821,7 +1072,7 @@ export class PublisherService {
    * 每删完一类资源就记下来,中途失败时再删一次会接着做完
    */
   async deleteApp(admin: User, appName: string): Promise<void> {
-    requireAdmin(admin);
+    requireAdminOnWeb(admin);
     this.assertNotUnpublishing(appName);
     if (this.deleting.has(appName)) throw new UserError("conflict", `应用 ${appName} 正在删除中,请勿重复操作`);
     this.assertNotTransferring(appName);
@@ -1127,7 +1378,7 @@ export class PublisherService {
   }
 
   async enableApp(admin: User, appName: string): Promise<void> {
-    requireAdmin(admin);
+    requireAdminOnWeb(admin);
     this.assertNotUnpublishing(appName);
     if (this.deleting.has(appName)) throw new UserError("conflict", `应用 ${appName} 正在删除中,不能恢复`);
     const app = await this.store.getApp(appName);
@@ -1433,16 +1684,88 @@ function requireAdmin(user: User): void {
   if (!user.isAdmin) throw new UserError("forbidden", "只有平台管理员可以执行这个操作");
 }
 
+/** 停用、恢复、彻底删除只能由管理员本人在网页上做,不能经过 agent */
+function requireAdminOnWeb(user: User): void {
+  if (user.agent !== undefined) throw new UserError("forbidden", "这个操作只能由平台管理员在 Ferry 控制台网页上完成");
+  requireAdmin(user);
+}
+
+interface VisibilityOptions {
+  allowManager?: boolean;
+  audience?: Audience;
+}
+
+function staleError(): UserError {
+  return new UserError("conflict", "应用刚刚有变化,这次没有执行");
+}
+
+/** 确认后执行的操作,审计里写明是哪个 agent 发起的、对应哪张确认单 */
+function confirmedBy(record?: ConfirmationRecord): Record<string, unknown> {
+  if (!record) return {};
+  return { confirmationId: record.id, ...(record.agent !== undefined ? { agent: record.agent } : {}) };
+}
+
+/** 各个操作由哪个工具重新发起 */
+const REQUEST_TOOL: Record<ConfirmationChange["operation"], string> = {
+  unpublish: "unpublish_app",
+  rollback: "rollback_app",
+  visibility: "set_visibility",
+};
+
+function confirmationNextAction(status: ConfirmationStatus, change: ConfirmationChange): string {
+  const tool = REQUEST_TOOL[change.operation];
+  switch (status) {
+    case "pending":
+      return (
+        "还没有执行,应用没有变化。把 confirmUrl 发给用户,请他在浏览器里打开、登录后自己确认(10 分钟内有效)。" +
+        "不要自己打开链接或代替用户点确认。用户说处理好了之后,用 get_confirmation 查结果"
+      );
+    case "executing":
+      return "用户已确认,正在执行,几秒后再用 get_confirmation 查询";
+    case "done":
+      if (change.operation === "rollback") return "用户已确认,回滚已经开始。用 get_publish_status 查询 releaseId 的进度";
+      if (change.operation === "unpublish") return "用户已确认,应用已下线,数据保留,重新发布即可恢复。告诉用户";
+      return `用户已确认,可见范围已改为 ${change.to}。告诉用户,并把 app.yaml 的 visibility 改成一致`;
+    case "failed":
+      // 已标记下线、剩下的没做完时,再下线一次会接着做完,不用再确认
+      if (change.operation === "unpublish") {
+        return (
+          "用户已确认,但下线没有全部完成,原因见 reason。告诉用户,用 list_my_apps 看应用现在的状态:" +
+          "已经下线的,等平台恢复后再调用一次 unpublish_app,会把剩下的做完,不用再确认;还没下线的,用户还需要时再重新发起"
+        );
+      }
+      return "用户已确认,但执行没有成功,原因见 reason。告诉用户,先用 list_my_apps 看应用现在的状态,不要直接重试";
+    case "rejected":
+      return "用户拒绝了,应用没有变化。不要再次发起,除非用户重新要求";
+    case "expired":
+      return `确认链接已过期,应用没有变化。用户还需要时再调用 ${tool} 重新发起`;
+    case "invalid":
+      return `发起之后应用有变化(见 reason),这张确认单已作废,没有执行。用户还需要时再调用 ${tool} 重新发起`;
+  }
+}
+
+/** 首次上线时接在“发布成功”后面:可见范围还要用户确认 */
+function firstLiveNextAction(view: ConfirmationView, current?: AppVisibility): string {
+  switch (view.status) {
+    case "pending":
+      return (
+        `。现在只有用户自己和他的上级能打开;app.yaml 里的可见范围(${view.to})要用户确认后才生效:` +
+        "把 confirmation.confirmUrl 一起发给用户,请他在浏览器里打开并确认(10 分钟内有效),不要自己打开或代替用户点确认"
+      );
+    case "done":
+      return `。用户已确认,可见范围已改为 ${view.to}`;
+    case "executing":
+      return "";
+    default:
+      // 负责人没点链接,自己在控制台上改好了:确认单作废,但范围已经是要的
+      if (current === view.to) return `。可见范围已经是 ${view.to},不用再确认`;
+      return `。app.yaml 里的可见范围(${view.to})没有生效,情况见 confirmation;用户需要时用 set_visibility 重新发起`;
+  }
+}
+
 const VISIBILITY_TEXT: Record<AppVisibility, string> = { self: "仅自己", department: "本部门", company: "全公司", custom: "指定范围" };
 export const MAX_AUDIENCE_DEPARTMENTS = 100;
 export const MAX_AUDIENCE_USERS = 500;
-
-/** 名单的比较键:和对象里键的顺序、数组顺序无关(Postgres 的 jsonb 会重排键) */
-function audienceKey(audience: Audience): string {
-  const departments = audience.departments.map((d) => `${d.id}:${d.includeSub ? 1 : 0}`).sort();
-  const users = [...audience.users].sort();
-  return JSON.stringify([departments, users]);
-}
 
 async function filterAsync<T>(items: T[], keep: (item: T) => Promise<boolean>): Promise<T[]> {
   const flags = await Promise.all(items.map(keep));

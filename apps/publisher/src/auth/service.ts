@@ -569,7 +569,7 @@ export class AuthService {
    * 个人令牌或浏览器授权的访问令牌对应的人;令牌无效、已过期、已作废或本人已离职时返回 undefined。
    * 浏览器授权的令牌按它所属的那条授权(个人令牌页上的一行)判断作废,并更新那一行的最近使用时间
    */
-  async tokenUser(token: string): Promise<string | undefined> {
+  async tokenUser(token: string): Promise<{ userId: string; label: string } | undefined> {
     let record: PersonalToken | undefined;
     if (token.startsWith(TOKEN_PREFIX)) {
       record = await this.store.getTokenByHash(hashToken(token));
@@ -585,7 +585,7 @@ export class AuthService {
       record.lastUsedAt = now;
       await this.store.saveToken(record);
     }
-    return record.userId;
+    return { userId: record.userId, label: record.label };
   }
 
   // ---- MCP 浏览器授权(OAuth) ----

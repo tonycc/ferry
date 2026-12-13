@@ -44,6 +44,8 @@ describe("控制台", () => {
       expect(res.statusCode).toBe(200);
       expect(res.body).toBe("<div id=app></div>");
       expect(res.headers["cache-control"]).toBe("no-cache");
+      expect(res.headers["x-frame-options"]).toBe("DENY");
+      expect(res.headers["content-security-policy"]).toBe("frame-ancestors 'none'");
     }
     const asset = await app.inject({ method: "GET", url: "/console/assets/index-abc.js" });
     expect(asset.headers["content-type"]).toContain("text/javascript");

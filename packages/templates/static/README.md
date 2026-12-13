@@ -5,7 +5,7 @@
 
 ## 文件
 
-- `app.yaml`:发布清单。`name` 改成应用名,`visibility` 改成用户选定的可见范围(self 仅自己、department 本部门、company 全公司)。
+- `app.yaml`:发布清单。`name` 改成应用名,`visibility` 改成用户选定的可见范围(self 仅自己、department 本部门、company 全公司;后两档第一次上线后要用户在 Ferry 网页上确认才生效)。
 - `public/`:页面、样式、脚本、图片都放这里,按路径原样返回(`/` 对应 `public/index.html`)。
   没有扩展名的路径找不到时也返回 `index.html`,单页应用可以用前端路由。
 - `src/server.ts`:返回 `public/` 里文件的小服务,提供健康检查 `/healthz` 和访问者信息 `/whoami`,一般不用改。

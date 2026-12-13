@@ -236,7 +236,7 @@ describe.each(storeCases("ferry_test_auth"))("登录:$name", (c) => {
     const { token } = await auth.createToken("dingtalk:alice", "agent");
     const fresh = await auth.resetPassword("dingtalk:admin", "dingtalk:alice");
     expect(await auth.sessionUser(sessionToken)).toBeUndefined();
-    expect(await auth.tokenUser(token)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(token)).toMatchObject({ userId: "dingtalk:alice" });
     await expect(auth.login("13800000001", "alice-own-pass")).rejects.toThrow();
     expect((await auth.login("13800000001", fresh)).kind).toBe("must_change");
     expect((await auth.passwordStatuses()).get("dingtalk:alice")).toBe("initial");
@@ -290,7 +290,7 @@ describe.each(storeCases("ferry_test_auth"))("登录:$name", (c) => {
     const saved = await store.getTokenByHash(created.token);
     expect(saved).toBeUndefined();
 
-    expect(await auth.tokenUser(created.token)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(created.token)).toMatchObject({ userId: "dingtalk:alice" });
     const firstUse = (await auth.listTokens("dingtalk:alice"))[0]?.lastUsedAt;
     time.advance(60_000);
     await auth.tokenUser(created.token);
@@ -479,7 +479,7 @@ describe.each(storeCases("ferry_test_auth_shared"))("统一初始密码:$name", 
     expect(await auth.resetFromConsole("dingtalk:admin", "dingtalk:alice")).toEqual({ kind: "initial" });
     expect(await auth.sessionUser(sessionToken)).toBeUndefined();
     expect(await auth.sessionEpoch("dingtalk:alice")).toBeUndefined();
-    expect(await auth.tokenUser(token)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(token)).toMatchObject({ userId: "dingtalk:alice" });
     expect((await auth.passwordStatuses()).has("dingtalk:alice")).toBe(false);
     await expect(auth.login("13800000001", "alice-own-pass")).rejects.toThrow("账号或密码不正确");
     expect((await auth.login("13800000001", shared)).kind).toBe("must_change");
@@ -1141,19 +1141,19 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
   it("访问令牌 1 小时后失效,用刷新令牌换一对新的;旧刷新令牌过了宽限期再用就作废整条授权", async () => {
     const { auth, time } = setup(c.createAuth());
     const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
-    expect(await auth.tokenUser(first.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(first.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
     time.advance(3600_000);
     expect(await auth.tokenUser(first.accessToken)).toBeUndefined();
 
     const second = await auth.refreshOAuth(first.refreshToken, "fc_client");
-    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(second.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
     expect((await auth.listTokens("dingtalk:alice")).filter((t) => !t.revoked)).toHaveLength(1);
 
     // 宽限期(30 秒)内拿旧的重试(响应丢了、两个进程同时续期):照常换一对新的,授权不作废
     time.advance(29_000);
     const retried = await auth.refreshOAuth(first.refreshToken, "fc_client");
-    expect(await auth.tokenUser(retried.accessToken)).toBe("dingtalk:alice");
-    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(retried.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
+    expect(await auth.tokenUser(second.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
 
     // 过了宽限期又被用:当作泄露,整条授权作废,新令牌也不能用了
     time.advance(2_000);
@@ -1195,7 +1195,7 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     await expect(auth.refreshOAuth(first.refreshToken, "fc_client")).rejects.toThrow("数据库暂时不可用");
     store.saveOAuthTokens = save;
     const second = await auth.refreshOAuth(first.refreshToken, "fc_client");
-    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(second.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
   });
 
   it("重新授权只作废以前的浏览器授权,不动碰巧同名的手动令牌", async () => {
@@ -1204,9 +1204,9 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     const manual = await auth.createToken("dingtalk:alice", label);
     const first = await auth.grantOAuth("dingtalk:alice", "fc_client", label);
     const second = await auth.grantOAuth("dingtalk:alice", "fc_client", label);
-    expect(await auth.tokenUser(manual.token)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(manual.token)).toMatchObject({ userId: "dingtalk:alice" });
     expect(await auth.tokenUser(first.accessToken)).toBeUndefined();
-    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(second.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
     expect((await auth.listTokens("dingtalk:alice")).filter((t) => !t.revoked)).toHaveLength(2);
   });
 
@@ -1215,7 +1215,7 @@ describe.each(storeCases("ferry_test_auth_oauth"))("MCP 浏览器授权的令牌
     const first = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
     const second = await auth.grantOAuth("dingtalk:alice", "fc_client", "WorkBuddy(浏览器授权)");
     expect(await auth.tokenUser(first.accessToken)).toBeUndefined();
-    expect(await auth.tokenUser(second.accessToken)).toBe("dingtalk:alice");
+    expect(await auth.tokenUser(second.accessToken)).toMatchObject({ userId: "dingtalk:alice" });
 
     await auth.createOAuthCode(request);
     time.advance(31 * 24 * 3600_000);

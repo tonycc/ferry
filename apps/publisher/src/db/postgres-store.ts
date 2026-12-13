@@ -1,16 +1,18 @@
 import { fileURLToPath } from "node:url";
-import { and, asc, count, desc, eq, isNull, lte, notInArray, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, gt, isNull, lte, notInArray, sql } from "drizzle-orm";
 import { drizzle, type PostgresJsDatabase } from "drizzle-orm/postgres-js";
 import { migrate } from "drizzle-orm/postgres-js/migrator";
 import postgres from "postgres";
 import type { Manifest } from "@ferry/manifest";
 import type { AccessBatch } from "../access/log";
 import type { ReleaseFact } from "../analytics/metrics";
+import { confirmationKey, staleReason, type ConfirmationRecord, type ConfirmationResult } from "../workflow/confirmation";
 import { TERMINAL_STATES, type ReleaseState } from "../workflow/states";
 import type {
   AppRecord,
   AppVisibility,
   Audience,
+  ExpectedApp,
   MarkUnpublishedResult,
   PrepareAppResult,
   ReleaseError,
@@ -166,23 +168,30 @@ export class PostgresStore implements Store {
     this.emit({ kind: "app", appName: app.name, host: updated[0]!.host });
   }
 
-  async setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience) {
-    const updated = await this.db
-      .update(schema.apps)
-      .set({ visibility, visibilityPinned: pinned, ...(audience ? { audience } : {}) })
-      .where(eq(schema.apps.name, name))
-      .returning({ name: schema.apps.name, host: schema.apps.host });
-    if (updated.length === 0) throw new Error(`应用 ${name} 不存在`);
-    this.emit({ kind: "app", appName: name, host: updated[0]!.host });
+  async setAppVisibility(name: string, visibility: AppVisibility, pinned: boolean, audience?: Audience, expected?: ExpectedApp) {
+    const host = await this.db.transaction(async (tx) => {
+      const [row] = await tx.select().from(schema.apps).where(eq(schema.apps.name, name)).for("update");
+      if (!row) throw new Error(`应用 ${name} 不存在`);
+      if (expected && staleReason(expected, toApp(row))) return undefined;
+      await tx
+        .update(schema.apps)
+        .set({ visibility, visibilityPinned: pinned, ...(audience ? { audience } : {}) })
+        .where(eq(schema.apps.name, name));
+      return row.host;
+    });
+    if (host === undefined) return false;
+    this.emit({ kind: "app", appName: name, host });
+    return true;
   }
 
-  async markAppUnpublished(appName: string, ownerId: string, at: Date): Promise<MarkUnpublishedResult> {
+  async markAppUnpublished(appName: string, ownerId: string, at: Date, expected?: ExpectedApp): Promise<MarkUnpublishedResult> {
     const result = await this.db.transaction(async (tx): Promise<MarkUnpublishedResult> => {
       await lockKey(tx, LOCK_NS_APP, appName);
       const [appRow] = await tx.select().from(schema.apps).where(eq(schema.apps.name, appName)).for("update");
       if (!appRow) return { ok: false, reason: "not_found" };
       const app = toApp(appRow);
       if (app.ownerId !== ownerId) return { ok: false, reason: "not_found" };
+      if (expected && staleReason(expected, app)) return { ok: false, reason: "stale" };
       if (app.unpublishedAt && !app.platform.appId) {
         return { ok: true, app, alreadyDone: true, firstAttempt: false };
       }
@@ -252,6 +261,7 @@ export class PostgresStore implements Store {
         .limit(1);
       if (unfinished) throw new Error(`应用 ${name} 仍有未结束的发布单,不能删除`);
       await tx.delete(schema.appSecrets).where(eq(schema.appSecrets.appName, name));
+      await tx.delete(schema.appConfirmations).where(eq(schema.appConfirmations.appName, name));
       await tx.delete(schema.appAccessDays).where(eq(schema.appAccessDays.appName, name));
       await tx.delete(schema.appLastAccess).where(eq(schema.appLastAccess.appName, name));
       await tx.delete(schema.uploads).where(eq(schema.uploads.appName, name));
@@ -301,6 +311,7 @@ export class PostgresStore implements Store {
         seq: schema.releases.seq,
         appName: schema.releases.appName,
         ownerId: schema.releases.ownerId,
+        agent: schema.releases.agent,
         version: schema.releases.version,
         manifest: schema.releases.manifest,
         state: schema.releases.state,
@@ -364,6 +375,7 @@ export class PostgresStore implements Store {
         kind: release.kind,
         appName: release.appName,
         ownerId: release.ownerId,
+        agent: release.agent ?? null,
         version: release.version,
         manifest: release.manifest,
         createdAt: release.createdAt,
@@ -417,6 +429,7 @@ export class PostgresStore implements Store {
           kind: release.kind,
           appName: release.appName,
           ownerId: release.ownerId,
+          agent: release.agent ?? null,
           version: release.version,
           manifest: release.manifest,
           createdAt: release.createdAt,
@@ -485,6 +498,75 @@ export class PostgresStore implements Store {
       where: (t, { and, eq }) => and(eq(t.appName, appName), eq(t.version, version)),
     });
     return row && toUpload(row);
+  }
+
+  async createConfirmation(record: ConfirmationRecord, now: Date) {
+    const t = schema.appConfirmations;
+    const key = confirmationKey(record);
+    return this.db.transaction(async (tx) => {
+      await lockKey(tx, LOCK_NS_APP, record.appName);
+      const [pending] = await tx
+        .select()
+        .from(t)
+        .where(and(eq(t.appName, record.appName), eq(t.state, "pending"), eq(t.key, key), gt(t.expiresAt, now)))
+        .limit(1);
+      if (pending) return { confirmation: toConfirmation(pending), created: false };
+      const [inserted] = await tx
+        .insert(t)
+        .values({
+          id: record.id,
+          appName: record.appName,
+          ownerId: record.ownerId,
+          change: record.change,
+          snapshot: record.snapshot,
+          key,
+          agent: record.agent ?? null,
+          sourceReleaseId: record.sourceReleaseId ?? null,
+          state: record.state,
+          createdAt: record.createdAt,
+          expiresAt: record.expiresAt,
+        })
+        .returning();
+      return { confirmation: toConfirmation(inserted!), created: true };
+    });
+  }
+
+  async getConfirmation(id: string) {
+    const [row] = await this.db.select().from(schema.appConfirmations).where(eq(schema.appConfirmations.id, id));
+    return row && toConfirmation(row);
+  }
+
+  async getConfirmationByRelease(releaseId: string) {
+    const [row] = await this.db
+      .select()
+      .from(schema.appConfirmations)
+      .where(eq(schema.appConfirmations.sourceReleaseId, releaseId));
+    return row && toConfirmation(row);
+  }
+
+  async decideConfirmation(id: string, state: "executing" | "rejected", at: Date) {
+    const t = schema.appConfirmations;
+    const [row] = await this.db
+      .update(t)
+      .set({ state, decidedAt: at })
+      .where(and(eq(t.id, id), eq(t.state, "pending"), gt(t.expiresAt, at)))
+      .returning();
+    return row && toConfirmation(row);
+  }
+
+  async finishConfirmation(id: string, state: "done" | "failed", result: ConfirmationResult) {
+    const t = schema.appConfirmations;
+    await this.db.update(t).set({ state, result }).where(and(eq(t.id, id), eq(t.state, "executing")));
+  }
+
+  async failInterruptedConfirmations(message: string) {
+    const t = schema.appConfirmations;
+    const rows = await this.db
+      .update(t)
+      .set({ state: "failed", result: { message } })
+      .where(eq(t.state, "executing"))
+      .returning({ id: t.id });
+    return rows.length;
   }
 
   async listSecrets(appName: string): Promise<SecretRecord[]> {
@@ -663,6 +745,7 @@ function toRelease(row: ReleaseRow): ReleaseRecord {
     kind: row.kind as ReleaseRecord["kind"],
     appName: row.appName,
     ownerId: row.ownerId,
+    ...(row.agent !== null ? { agent: row.agent } : {}),
     version: row.version,
     manifest: row.manifest as Manifest,
     state: row.state as ReleaseState,
@@ -671,6 +754,23 @@ function toRelease(row: ReleaseRow): ReleaseRecord {
     url: row.url ?? undefined,
     history: history.map((h) => ({ state: h.state, at: new Date(h.at) })),
     createdAt: row.createdAt,
+  };
+}
+
+function toConfirmation(row: typeof schema.appConfirmations.$inferSelect): ConfirmationRecord {
+  return {
+    id: row.id,
+    appName: row.appName,
+    ownerId: row.ownerId,
+    change: row.change as ConfirmationRecord["change"],
+    snapshot: row.snapshot as ConfirmationRecord["snapshot"],
+    ...(row.agent !== null ? { agent: row.agent } : {}),
+    ...(row.sourceReleaseId !== null ? { sourceReleaseId: row.sourceReleaseId } : {}),
+    state: row.state as ConfirmationRecord["state"],
+    createdAt: row.createdAt,
+    expiresAt: row.expiresAt,
+    ...(row.decidedAt ? { decidedAt: row.decidedAt } : {}),
+    ...(row.result ? { result: row.result as ConfirmationResult } : {}),
   };
 }
 

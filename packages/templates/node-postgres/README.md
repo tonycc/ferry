@@ -4,7 +4,7 @@ TypeScript(Node.js 标准库的 http 模块)加 PostgreSQL 的网页应用。适
 
 ## 文件
 
-- `app.yaml`:发布清单。`name` 改成应用名,`visibility` 改成用户选定的可见范围(self 仅自己、department 本部门、company 全公司)。
+- `app.yaml`:发布清单。`name` 改成应用名,`visibility` 改成用户选定的可见范围(self 仅自己、department 本部门、company 全公司;后两档第一次上线后要用户在 Ferry 网页上确认才生效)。
 - `src/server.ts`:应用代码。`/healthz` 是健康检查接口,要保留,数据库连不上时返回非 200。
 - `src/migrate.ts`:执行迁移的脚本,每次发布都会运行,一般不用改。
 - `migrations/`:数据库结构变更,按文件名顺序执行,每个文件只执行一次。改表结构时新增一个文件(如 `002_add_amount.sql`),不要改已经发布过的文件。

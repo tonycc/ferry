@@ -183,19 +183,25 @@ describe.each(storeCases("ferry_test_audit"))("审计日志:$name", (storeCase) 
     expect(view.state).toBe("LIVE");
   });
 
-  it("第一次上线前按 app.yaml 设置的可见范围也有记录,操作人是发布的人", async () => {
+  it("首次上线后确认 app.yaml 的可见范围:发起、确认、修改各记一条,操作人是负责人", async () => {
     const { service, all } = setup();
     const prepared = await service.prepareApp(alice, "ledger");
     await service.receiveUpload(prepared.uploadUrl.split("/").pop()!, appZip(MANIFEST("ledger") + "visibility: company\n", "ok"));
     const { releaseId } = await service.publish(alice, { name: "ledger", version: prepared.version });
     await service.settle(releaseId);
 
-    const visibility = (await all()).filter((e) => e.action === "app.visibility");
-    expect(visibility).toHaveLength(1);
-    expect(visibility[0]).toMatchObject({
-      actorId: alice.id,
-      detail: { from: "self", to: "company", source: "app.yaml", releaseId },
-    });
+    const { confirmation } = await service.status(alice, releaseId);
+    await service.approveConfirmation(alice, confirmation!.confirmationId);
+
+    const { confirmationId } = confirmation!;
+    const events = (await all()).filter((e) => e.action.startsWith("confirmation.") || e.action === "app.visibility");
+    expect(events.map((e) => [e.action, e.actorId])).toEqual([
+      ["confirmation.create", alice.id],
+      ["confirmation.approve", alice.id],
+      ["app.visibility", alice.id],
+    ]);
+    expect(events[0]?.detail).toEqual({ confirmationId, operation: "visibility", from: "self", to: "company", releaseId });
+    expect(events[2]?.detail).toEqual({ from: "self", to: "company", confirmationId });
   });
 
   it("删除时刚好有发布开始、删除中止:不留删除记录", async () => {

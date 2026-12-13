@@ -175,16 +175,12 @@ export function buildServer(
     logs: await service.getLogs(await identity(req, "api"), req.params.name, logsQuery.parse(req.query).lines),
   }));
 
-  // 上级改下级应用的可见范围、设“指定范围”都只能在网页上(登录 cookie);
-  // 带个人令牌(agent)时和 MCP 一样只认本人的应用、只能设前三档
-  app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req) => {
+  // 带令牌(agent)时扩大可见范围、回滚、下线只生成确认单,返回 202 和确认链接(判断在服务里);
+  // 上级改下级应用的可见范围、设“指定范围”只能在网页上
+  app.post<{ Params: { name: string } }>("/api/apps/:name/visibility", async (req, reply) => {
     const user = await identity(req, "api");
     const { visibility, audience } = visibilityBody.parse(req.body);
-    const viaToken = !!req.headers.authorization;
-    if (viaToken && visibility === "custom") {
-      throw new UserError("forbidden", "“指定范围”只能由本人在 Ferry 控制台网页上设置");
-    }
-    return service.setVisibility(user, req.params.name, visibility, { allowManager: !viaToken, audience });
+    return sendResult(reply, await service.setVisibility(user, req.params.name, visibility, { allowManager: true, audience }));
   });
 
   /** 控制台选“指定范围”时用:全部部门和在职人员(只有姓名和部门) */
@@ -198,8 +194,22 @@ export function buildServer(
     return reply.status(202).send(view);
   });
 
-  app.post<{ Params: { name: string } }>("/api/apps/:name/unpublish", async (req) =>
-    service.unpublish(await identity(req, "api"), req.params.name),
+  app.post<{ Params: { name: string } }>("/api/apps/:name/unpublish", async (req, reply) =>
+    sendResult(reply, await service.unpublish(await identity(req, "api"), req.params.name)),
+  );
+
+  // ---- 两步确认:查询给确认页和 agent 共用;确认、拒绝只认浏览器登录 ----
+
+  app.get<{ Params: { id: string } }>("/api/confirmations/:id", async (req) =>
+    service.confirmation(await identity(req, "api"), req.params.id),
+  );
+
+  app.post<{ Params: { id: string } }>("/api/confirmations/:id/approve", async (req) =>
+    service.approveConfirmation(await identity(req, "console"), req.params.id),
+  );
+
+  app.post<{ Params: { id: string } }>("/api/confirmations/:id/reject", async (req) =>
+    service.rejectConfirmation(await identity(req, "console"), req.params.id),
   );
 
   // ---- 应用密钥:只认浏览器登录(console 入口),个人令牌(agent)调不了,值只在网页上填写 ----
@@ -264,7 +274,7 @@ export function buildServer(
     );
   });
 
-  // ---- 管理员接口:查看全部应用,随时停用或恢复任意应用 ----
+  // ---- 管理员接口:查看全部应用,随时停用或恢复任意应用。停用、恢复、删除只认浏览器登录 ----
 
   if (options.certificates) registerCertificateRoutes(app, options.certificates, identity);
   if (options.updates) registerUpdateRoutes(app, options.updates, identity);
@@ -276,17 +286,17 @@ export function buildServer(
 
   app.post<{ Params: { name: string } }>("/api/admin/apps/:name/disable", async (req) => {
     const { reason } = disableBody.parse(req.body ?? {});
-    await service.disableApp(await identity(req, "api"), req.params.name, reason);
+    await service.disableApp(await identity(req, "console"), req.params.name, reason);
     return { ok: true };
   });
 
   app.post<{ Params: { name: string } }>("/api/admin/apps/:name/delete", async (req) => {
-    await service.deleteApp(await identity(req, "api"), req.params.name);
+    await service.deleteApp(await identity(req, "console"), req.params.name);
     return { ok: true };
   });
 
   app.post<{ Params: { name: string } }>("/api/admin/apps/:name/enable", async (req) => {
-    await service.enableApp(await identity(req, "api"), req.params.name);
+    await service.enableApp(await identity(req, "console"), req.params.name);
     return { ok: true };
   });
 
@@ -325,6 +335,11 @@ export function buildServer(
   });
 
   return app;
+}
+
+/** 需要负责人确认时返回 202:请求收到了,还没有执行 */
+function sendResult(reply: FastifyReply, result: object) {
+  return reply.status("needsConfirmation" in result ? 202 : 200).send(result);
 }
 
 function sendArchive(reply: FastifyReply, download: ArchiveDownload) {

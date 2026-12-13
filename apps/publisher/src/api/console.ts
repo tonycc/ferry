@@ -53,6 +53,12 @@ export function registerConsole(app: FastifyInstance, dir: string = DEFAULT_CONS
         .type("text/plain; charset=utf-8")
         .send("控制台还没有构建。请运行 pnpm --filter @ferry/console build,然后刷新");
     }
-    return reply.type(TYPES[".html"]!).header("cache-control", "no-cache").send(index);
+    // 不能嵌在别的网页里:员工应用和 Ferry 同站点,嵌进去会带着登录状态,可以骗人点“确认”
+    return reply
+      .type(TYPES[".html"]!)
+      .header("cache-control", "no-cache")
+      .header("x-frame-options", "DENY")
+      .header("content-security-policy", "frame-ancestors 'none'")
+      .send(index);
   });
 }

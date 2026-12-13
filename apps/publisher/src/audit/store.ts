@@ -19,6 +19,14 @@ export const AUDIT_ACTIONS = [
   "app.unpublish",
   /** 修改可见范围 */
   "app.visibility",
+  /**
+   * 两步确认(任务 3.13):agent 发起、负责人在网页上确认或拒绝。detail.operation 是 unpublish、rollback、visibility,
+   * from、to 是改前改后的值,agent 是令牌或浏览器授权的名称,confirmationId 对应同一张确认单。
+   * 确认后执行的操作照常另记一条,detail 里也有 agent 和 confirmationId
+   */
+  "confirmation.create",
+  "confirmation.approve",
+  "confirmation.reject",
   /** 新增或替换应用密钥(只记名称) */
   "secret.set",
   "secret.delete",

@@ -6,6 +6,8 @@ export const router = createRouter({
     { path: "/", redirect: "/apps" },
     { path: "/apps", component: () => import("./views/AppList.vue"), meta: { title: "我的应用" } },
     { path: "/apps/:name", component: () => import("./views/AppDetail.vue"), props: true, meta: { title: "应用详情", back: { label: "我的应用", to: "/apps" } } },
+    // agent 发给负责人的确认链接(任务 3.13);和 service.ts 的 confirmUrl 对应
+    { path: "/confirmations/:id", component: () => import("./views/Confirmation.vue"), props: true, meta: { title: "确认操作" } },
     { path: "/tokens", component: () => import("./views/Tokens.vue"), meta: { title: "个人令牌" } },
     { path: "/admin", component: () => import("./views/Admin.vue"), meta: { title: "管理应用" } },
     { path: "/analytics", component: () => import("./views/Analytics.vue"), meta: { title: "运营分析" } },

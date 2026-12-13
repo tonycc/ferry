@@ -660,7 +660,7 @@ onBeforeUnmount(() => {
               {{
                 (app.visibilityPinned
                   ? "以这里的设置为准，Agent 重新发布时 app.yaml 里的 visibility 不再覆盖。"
-                  : "首次上线前按 app.yaml 设置；在这里修改一次后将锁定以控制台为准。") +
+                  : "首次上线先仅自己可见，app.yaml 里更大的范围要负责人确认后生效；在这里修改一次后将锁定以控制台为准。") +
                 (isOwner ? "" : `你修改后会通知负责人 ${app.ownerName}。`)
               }}
             </p>

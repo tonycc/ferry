@@ -42,6 +42,8 @@ export const releases = pgTable(
       .notNull()
       .references(() => apps.name),
     ownerId: text("owner_id").notNull(),
+    /** 发起的 agent(个人令牌或浏览器授权的名称);在网页上发起的、3.13 以前的为空 */
+    agent: text("agent"),
     version: text("version").notNull(),
     manifest: jsonb("manifest").notNull(),
     state: text("state").notNull(),
@@ -97,6 +99,38 @@ export const appSecrets = pgTable(
     updatedBy: text("updated_by").notNull(),
   },
   (t) => [primaryKey({ columns: [t.appName, t.name] })],
+);
+
+/** 确认单(任务 3.13):agent 发起的下线、回滚、扩大可见范围,等负责人在网页上确认。见 workflow/confirmation.ts */
+export const appConfirmations = pgTable(
+  "app_confirmations",
+  {
+    id: text("id").primaryKey(),
+    appName: text("app_name")
+      .notNull()
+      .references(() => apps.name, { onDelete: "cascade" }),
+    ownerId: text("owner_id").notNull(),
+    /** 操作和改前改后的值:{ operation, from, to } */
+    change: jsonb("change").notNull(),
+    /** 发起时应用的状态,确认时不一样就作废 */
+    snapshot: jsonb("snapshot").notNull(),
+    /** confirmationKey:重复发起时找还没处理的那一张 */
+    key: text("key").notNull(),
+    agent: text("agent"),
+    /** 首次发布上线时生成的:是哪次发布 */
+    sourceReleaseId: text("source_release_id"),
+    /** pending、executing、done、failed、rejected;过期和作废不写进来 */
+    state: text("state").notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true }).notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    decidedAt: timestamp("decided_at", { withTimezone: true }),
+    /** { releaseId, message } */
+    result: jsonb("result"),
+  },
+  (t) => [
+    index("app_confirmations_app_idx").on(t.appName, t.state),
+    uniqueIndex("app_confirmations_release_idx").on(t.sourceReleaseId),
+  ],
 );
 
 /**
