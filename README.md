@@ -337,6 +337,7 @@ Ferry 面向**企业内网**，不设计用于公网暴露，也不替代专业�
 | 生产服务器部署、离线安装、升级与日常运维 | [部署指南](deploy/README.md) |
 | 7 步浏览器初始化设置向导 | [设置向导说明](docs/setup-wizard.md) |
 | 员工如何在各款 AI Agent 中接入 Ferry | [Agent 接入指南](docs/agent-onboarding.md) |
+| 云端 Agent（如自研的 Agent 平台）如何接入 Ferry | [云端 agent 接入 Ferry](docs/cloud-agent-integration.md) |
 | 在本机完整试用发布与登录网关 | [本地试用指南](docs/local-trial.md) |
 | 产品背景、角色权限与功能边界 | [产品设计方案](docs/product-design.md) · [应用转交设计](docs/app-transfer.md) |
 | 架构质量约束与 Dokploy 底层适配记录 | [质量约束说明](docs/quality-constraints.md) · [Dokploy 适配调研](docs/dokploy-findings.md) |
