@@ -12,38 +12,63 @@ const props = defineProps<{ id: string }>();
 const item = ref<Confirmation>();
 const missing = ref(false);
 const acting = ref<"approve" | "reject">();
+const loadError = ref("");
 let timer: ReturnType<typeof setTimeout> | undefined;
+/** 离开页面、换了确认单或点了按钮之后,之前发出的查询结果不再采用 */
+let latest = 0;
 
 const url = computed(() => `/api/confirmations/${encodeURIComponent(props.id)}`);
 
 async function load() {
   clearTimeout(timer);
+  const current = ++latest;
+  let failed = false;
   try {
-    item.value = await api.get<Confirmation>(url.value);
+    const loaded = await api.get<Confirmation>(url.value);
+    if (current !== latest) return;
+    item.value = loaded;
+    loadError.value = "";
   } catch (err) {
-    if (err instanceof ApiError && err.status === 404) missing.value = true;
-    else ElMessage.error((err as Error).message);
-    return;
+    if (current !== latest) return;
+    if (err instanceof ApiError && err.status === 404) {
+      missing.value = true;
+      return;
+    }
+    if (!item.value) {
+      loadError.value = (err as Error).message;
+      return;
+    }
+    failed = true;
   }
-  // 停在页面上时状态也要跟上:到期后按钮消失,别的窗口确认后看得到结果
+  // 停在页面上时状态也要跟上:到期后按钮消失,别的窗口确认后看得到结果。查询出错时过一会儿再查
   const { status, expiresAt } = item.value;
-  if (status === "executing") timer = setTimeout(() => void load(), 2000);
-  else if (status === "pending") timer = setTimeout(() => void load(), Math.max(1000, Date.parse(expiresAt) - Date.now() + 500));
+  if (status === "executing") timer = setTimeout(() => void load(), failed ? 5000 : 2000);
+  else if (status === "pending") {
+    // 本机时钟可能比服务器快:算出来已经到期但服务器说还没有时,隔一阵再查
+    const left = Date.parse(expiresAt) - Date.now();
+    timer = setTimeout(() => void load(), left > 0 ? left + 500 : 15_000);
+  }
+}
+function reload() {
+  item.value = undefined;
+  missing.value = false;
+  loadError.value = "";
+  void load();
 }
 watch(
   () => props.id,
-  () => {
-    item.value = undefined;
-    missing.value = false;
-    void load();
-  },
+  reload,
   { immediate: true },
 );
-onBeforeUnmount(() => clearTimeout(timer));
+onBeforeUnmount(() => {
+  latest++;
+  clearTimeout(timer);
+});
 
 async function act(action: "approve" | "reject") {
   if (acting.value) return;
   acting.value = action;
+  latest++;
   clearTimeout(timer);
   try {
     item.value = await api.post<Confirmation>(`${url.value}/${action}`);
@@ -80,6 +105,9 @@ const EFFECT = {
 <template>
   <section class="ops-page">
     <el-result v-if="missing" icon="warning" title="没有这个确认请求，或者它不属于当前登录的账号" />
+    <el-result v-else-if="loadError" icon="error" :title="loadError">
+      <template #extra><el-button type="primary" @click="reload">重试</el-button></template>
+    </el-result>
     <div v-else v-loading="!item" class="content-panel">
       <template v-if="item">
         <div class="panel-toolbar">
@@ -100,7 +128,7 @@ const EFFECT = {
           <el-descriptions-item label="应用">
             <router-link :to="`/apps/${item.app}`">{{ item.app }}</router-link>
           </el-descriptions-item>
-          <el-descriptions-item label="操作">{{ OPERATION[item.operation] }}</el-descriptions-item>
+          <el-descriptions-item v-if="item.operation !== 'visibility'" label="操作">{{ OPERATION[item.operation] }}</el-descriptions-item>
           <el-descriptions-item v-if="item.operation === 'visibility'" label="可见范围">
             <span class="change"><VisibilityChip :value="item.from" /> → <VisibilityChip :value="item.to" /></span>
           </el-descriptions-item>

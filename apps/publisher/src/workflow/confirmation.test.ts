@@ -172,9 +172,10 @@ describe.each(storeCases("ferry_test_confirmation"))("两步确认:$name", (c) =
     });
 
     it("确认后部署平台出错:记为失败,agent 看得到;不把内部错误原样给出去", async () => {
-      const { adapters, service, publish, request } = setup();
+      const { store, adapters, service, publish, request } = setup();
       await publish();
       const view = await request(service.unpublish(agent, "ledger"));
+      const removeApp = adapters.platform.removeApp.bind(adapters.platform);
       adapters.platform.removeApp = async () => {
         throw new Error("connect ECONNREFUSED 10.0.0.1");
       };
@@ -182,6 +183,11 @@ describe.each(storeCases("ferry_test_confirmation"))("两步确认:$name", (c) =
       const result = await service.confirmation(agent, view.confirmationId);
       expect(result).toMatchObject({ status: "failed", reason: expect.stringContaining("联系平台管理员") });
       expect(JSON.stringify(result)).not.toContain("10.0.0.1");
+      // 指引说再调用一次会接着做完:确实不用再确认
+      expect(result.nextAction).toContain("再调用一次 unpublish_app");
+      adapters.platform.removeApp = removeApp;
+      expect(await service.unpublish(agent, "ledger")).toMatchObject({ unpublished: true });
+      expect((await store.getApp("ledger"))?.platform.appId).toBeUndefined();
     });
   });
 
@@ -200,6 +206,18 @@ describe.each(storeCases("ferry_test_confirmation"))("两步确认:$name", (c) =
       await service.approveConfirmation(alice, view.confirmation!.confirmationId);
       expect((await store.getApp("ledger"))?.visibility).toBe("company");
       expect((await service.status(agent, view.releaseId)).confirmation?.status).toBe("done");
+    });
+
+    it("没点链接、自己在控制台上改好了:告诉 agent 已经生效;改成别的范围时仍说没有生效", async () => {
+      const { service, publish } = setup();
+      const { view } = await publish(agent, { visibility: "company" });
+      await service.setVisibility(alice, "ledger", "department");
+      expect((await service.status(agent, view.releaseId)).nextAction).toContain("(company)没有生效");
+      await service.setVisibility(alice, "ledger", "company");
+      const after = await service.status(agent, view.releaseId);
+      expect(after.confirmation?.status).toBe("invalid");
+      expect(after.nextAction).toContain("可见范围已经是 company");
+      expect(after.nextAction).not.toContain("没有生效");
     });
 
     it("过期后再发布不会重新生成,用 set_visibility 重新发起", async () => {

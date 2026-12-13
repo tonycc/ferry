@@ -598,7 +598,8 @@ export class PublisherService {
     const record = release.state === "LIVE" ? await this.store.getConfirmationByRelease(release.id) : undefined;
     if (record) {
       view.confirmation = await this.confirmationView(record);
-      view.nextAction += firstLiveNextAction(view.confirmation);
+      const app = await this.store.getApp(release.appName);
+      view.nextAction += firstLiveNextAction(view.confirmation, app?.visibility);
     }
     return view;
   }
@@ -1726,6 +1727,13 @@ function confirmationNextAction(status: ConfirmationStatus, change: Confirmation
       if (change.operation === "unpublish") return "用户已确认,应用已下线,数据保留,重新发布即可恢复。告诉用户";
       return `用户已确认,可见范围已改为 ${change.to}。告诉用户,并把 app.yaml 的 visibility 改成一致`;
     case "failed":
+      // 已标记下线、剩下的没做完时,再下线一次会接着做完,不用再确认
+      if (change.operation === "unpublish") {
+        return (
+          "用户已确认,但下线没有全部完成,原因见 reason。告诉用户,用 list_my_apps 看应用现在的状态:" +
+          "已经下线的,等平台恢复后再调用一次 unpublish_app,会把剩下的做完,不用再确认;还没下线的,用户还需要时再重新发起"
+        );
+      }
       return "用户已确认,但执行没有成功,原因见 reason。告诉用户,先用 list_my_apps 看应用现在的状态,不要直接重试";
     case "rejected":
       return "用户拒绝了,应用没有变化。不要再次发起,除非用户重新要求";
@@ -1737,7 +1745,7 @@ function confirmationNextAction(status: ConfirmationStatus, change: Confirmation
 }
 
 /** 首次上线时接在“发布成功”后面:可见范围还要用户确认 */
-function firstLiveNextAction(view: ConfirmationView): string {
+function firstLiveNextAction(view: ConfirmationView, current?: AppVisibility): string {
   switch (view.status) {
     case "pending":
       return (
@@ -1749,6 +1757,8 @@ function firstLiveNextAction(view: ConfirmationView): string {
     case "executing":
       return "";
     default:
+      // 负责人没点链接,自己在控制台上改好了:确认单作废,但范围已经是要的
+      if (current === view.to) return `。可见范围已经是 ${view.to},不用再确认`;
       return `。app.yaml 里的可见范围(${view.to})没有生效,情况见 confirmation;用户需要时用 set_visibility 重新发起`;
   }
 }
