@@ -230,10 +230,34 @@ describe("DokployPlatform", () => {
     expect(input.traefikConfig).toContain('address: "http://host.docker.internal:8080/authz"');
     expect(input.traefikConfig).toMatch(/- ferry-strip-identity\n\s+- ferry-auth\n\s+- ferry-strip-health/);
     // 每个交给应用的身份头都要先删掉客户端带来的,再只接受 /authz 返回的
-    for (const header of ["X-Ferry-User-Id", "X-Ferry-User-Name", "X-Ferry-User-Departments", "X-Ferry-User-Department-Names"]) {
+    for (const header of ["X-Ferry-User-Id", "X-Ferry-User-Name", "X-Ferry-User-Departments", "X-Ferry-User-Department-Names", "X-Ferry-App-Owner-Id"]) {
       expect(input.traefikConfig).toContain(`${header}: ""`);
       expect(input.traefikConfig).toContain(`- ${header}`);
     }
+  });
+
+  it("ensureGateway:给了应用域名时,把所有应用域名下的 /__ferry/(回调除外)直接转给 Ferry", async () => {
+    const config = async (options: { https?: boolean; appsDomain?: string }) => {
+      const { client, called } = fakeDokploy({ "settings.updateTraefikFile": () => true });
+      await new DokployPlatform(client, options).ensureGateway({ authAddress: "http://ferry-publisher:8080/authz" });
+      return (called("settings.updateTraefikFile")[0]?.input as { traefikConfig: string }).traefikConfig;
+    };
+    expect(await config({})).not.toContain("ferry-app-api");
+
+    const http = await config({ appsDomain: "Apps.Corp.Example" });
+    expect(http).toContain(
+      `rule: ${JSON.stringify("HostRegexp(`^[a-z0-9-]+\\.apps\\.corp\\.example$`) && PathPrefix(`/__ferry/`) && !Path(`/__ferry/callback`)")}`,
+    );
+    expect(http).toContain("priority: 100000");
+    expect(http).toContain("entryPoints: [web]");
+    expect(http).not.toContain("tls:");
+    expect(http).toContain('- url: "http://ferry-publisher:8080"');
+    // 这条路由不挂登录网关:Ferry 自己用应用 cookie 认人
+    expect(http.slice(http.indexOf("ferry-app-api:"))).not.toContain("middlewares");
+
+    const https = await config({ appsDomain: "apps.corp.example", https: true });
+    expect(https).toContain("entryPoints: [websecure]");
+    expect(https).toContain("tls: {}");
   });
 
   it("setEnv:保留已有变量,只更新传入的", async () => {

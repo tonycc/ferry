@@ -56,6 +56,11 @@ export interface DokployPlatformOptions {
   isolateApps?: boolean;
   /** Dokploy 的 Traefik 容器名 */
   traefikContainer?: string;
+  /**
+   * 应用的上级域名(应用地址是 <应用名>.<appsDomain>)。给了才在网关配置里加应用页面调用 Ferry 接口的路由
+   * (应用域名下的 /__ferry/ 直接转给 Ferry,任务 3.16)
+   */
+  appsDomain?: string;
   databaseLimits?: ResourceLimits | null;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
@@ -284,6 +289,7 @@ export class DokployPlatform implements DeployPlatform {
   private readonly appLimits: ResourceLimits | null;
   private readonly isolateApps: boolean;
   private readonly traefikContainer: string;
+  private readonly appsDomain: string | undefined;
   private readonly databaseLimits: ResourceLimits | null;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => Date;
@@ -307,6 +313,7 @@ export class DokployPlatform implements DeployPlatform {
     this.appLimits = options.appLimits ?? null;
     this.isolateApps = options.isolateApps ?? true;
     this.traefikContainer = options.traefikContainer ?? "dokploy-traefik";
+    this.appsDomain = options.appsDomain?.toLowerCase();
     if (!SAFE_NAME.test(this.traefikContainer)) throw new Error(`Traefik 容器名不合法: ${this.traefikContainer}`);
     this.databaseLimits = options.databaseLimits ?? null;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
@@ -484,6 +491,7 @@ export class DokployPlatform implements DeployPlatform {
       '          X-Ferry-User-Name: ""',
       '          X-Ferry-User-Departments: ""',
       '          X-Ferry-User-Department-Names: ""',
+      '          X-Ferry-App-Owner-Id: ""',
       "    ferry-auth:",
       "      forwardAuth:",
       `        address: ${JSON.stringify(input.authAddress)}`,
@@ -493,6 +501,7 @@ export class DokployPlatform implements DeployPlatform {
       "          - X-Ferry-User-Name",
       "          - X-Ferry-User-Departments",
       "          - X-Ferry-User-Department-Names",
+      "          - X-Ferry-App-Owner-Id",
       "    ferry-strip-health:",
       "      headers:",
       "        customRequestHeaders:",
@@ -503,9 +512,38 @@ export class DokployPlatform implements DeployPlatform {
       "          - ferry-strip-identity",
       "          - ferry-auth",
       "          - ferry-strip-health",
+      ...this.appApiRoute(input.authAddress),
       "",
     ].join("\n");
     await this.client.mutate("settings.updateTraefikFile", { path: GATEWAY_FILE, traefikConfig: config });
+  }
+
+  /**
+   * 应用页面调用 Ferry 接口的路由(任务 3.16):所有应用域名下的 /__ferry/ 直接转给 Ferry,不经过应用,也不挂登录网关
+   * (Ferry 自己用应用 cookie 认人)。一条路由覆盖所有应用,已上线的应用不用重新发布。
+   * 优先级要高于 Dokploy 给应用写的 Host(...) 路由(没设优先级,按规则长度算,只有几十)。
+   * /__ferry/callback 不走这里:它仍由 /authz 处理,登录流程不变
+   */
+  private appApiRoute(authAddress: string): string[] {
+    if (!this.appsDomain) return [];
+    const domain = this.appsDomain.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const rule = `HostRegexp(\`^[a-z0-9-]+\\.${domain}$\`) && PathPrefix(\`/__ferry/\`) && !Path(\`/__ferry/callback\`)`;
+    const ferry = new URL(authAddress).origin;
+    return [
+      "  routers:",
+      "    ferry-app-api:",
+      `      rule: ${JSON.stringify(rule)}`,
+      "      priority: 100000",
+      `      entryPoints: [${this.https ? "websecure" : "web"}]`,
+      ...(this.https ? ["      tls: {}"] : []),
+      "      service: ferry-app-api",
+      "  services:",
+      "    ferry-app-api:",
+      "      loadBalancer:",
+      "        passHostHeader: true",
+      "        servers:",
+      `          - url: ${JSON.stringify(ferry)}`,
+    ];
   }
 
   /**

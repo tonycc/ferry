@@ -25,6 +25,7 @@ async function setup(options: { onAllowed?: (appName: string, userId: string) =>
       { id: "dingtalk:alice", name: "张三", active: true, departmentIds: ["dingtalk:finance"], jobNumber: "A001" },
       { id: "dingtalk:bob", name: "Bob", active: true, departmentIds: ["dingtalk:finance"], jobNumber: "A002" },
       { id: "dingtalk:carol", name: "Carol", active: true, departmentIds: ["dingtalk:sales"], jobNumber: "B001" },
+      { id: "dingtalk:dave", name: "Dave", active: false, departmentIds: ["dingtalk:finance"], jobNumber: "A003" },
     ],
   });
   const adapters = { ...createFakeAdapters(), directory };
@@ -54,6 +55,7 @@ async function setup(options: { onAllowed?: (appName: string, userId: string) =>
     maxArchiveBytes: 1024,
     gateway,
     auth: { service: auth, directory, routes: { allowedOrigins, secureCookie: false } },
+    hosts: { publicUrl: FERRY, appsDomain: "apps.test" },
   });
   app.log.level = "silent";
 
@@ -144,6 +146,8 @@ describe("登录网关", () => {
     expect(ok.headers["x-ferry-user-departments"]).toBe("dingtalk:finance");
     // 部门名称和 ID 一一对应,每个名称单独百分号编码
     expect(String(ok.headers["x-ferry-user-department-names"]).split(",").map(decodeURIComponent)).toEqual(["财务部"]);
+    // 应用当前负责人,应用据此认出默认的应用管理员
+    expect(ok.headers["x-ferry-app-owner-id"]).toBe("dingtalk:alice");
   });
 
   it("Ferry 没登录时先去登录页,登录后回到原来的跳转", async () => {
@@ -511,5 +515,92 @@ describe("登录网关", () => {
 
     await service.unpublish(alice, "ledger");
     expect((await authz("ledger.apps.test", "/", { cookie })).statusCode).toBe(404);
+  });
+});
+
+describe("应用页面里调用的 /__ferry/ 接口", () => {
+  const alice = { id: "dingtalk:alice", departments: ["dingtalk:finance"], isAdmin: false };
+  /** 浏览器在应用页面里 fetch,请求经 Traefik 原样带着应用域名到 Ferry */
+  const call = (app: Awaited<ReturnType<typeof setup>>["app"], url: string, headers: Record<string, string> = {}, host = "ledger.apps.test") =>
+    app.inject({ method: "GET", url, headers: { host, ...headers } });
+
+  it("只返回能打开这个应用的在职同事,不带手机号和工号;按 ID 查时离职的和范围外的人返回完全一样", async () => {
+    const { app, addApp, visit } = await setup();
+    await addApp("ledger");
+    const cookie = await visit("A002");
+
+    const all = await call(app, "/__ferry/users", { cookie, "sec-fetch-site": "same-origin" });
+    expect(all.statusCode).toBe(200);
+    expect(all.headers["cache-control"]).toBe("no-store");
+    expect(Object.keys(all.headers).filter((h) => h.startsWith("access-control-"))).toEqual([]);
+    expect(all.json()).toEqual({
+      users: [
+        { id: "dingtalk:alice", name: "张三", departments: [{ id: "dingtalk:finance", name: "财务部" }] },
+        { id: "dingtalk:bob", name: "Bob", departments: [{ id: "dingtalk:finance", name: "财务部" }] },
+      ],
+      total: 2,
+      page: 1,
+      pageSize: 20,
+    });
+    expect(all.body).not.toMatch(/A00|B00|mobile|jobNumber/);
+
+    const searched = await call(app, `/__ferry/users?q=${encodeURIComponent("张")}`, { cookie });
+    expect(searched.json().users.map((u: { id: string }) => u.id)).toEqual(["dingtalk:alice"]);
+    expect((await call(app, "/__ferry/users?q=carol", { cookie })).json().total).toBe(0);
+    expect((await call(app, "/__ferry/users?department=dingtalk:root", { cookie })).json().total).toBe(2);
+    expect((await call(app, "/__ferry/users?department=dingtalk:sales", { cookie })).json().total).toBe(0);
+    const paged = await call(app, "/__ferry/users?pageSize=1&page=2", { cookie });
+    expect(paged.json()).toMatchObject({ users: [{ id: "dingtalk:bob" }], total: 2, page: 2, pageSize: 1 });
+
+    const byId = await call(app, "/__ferry/users?ids=dingtalk:carol,dingtalk:bob,dingtalk:dave,dingtalk:ghost,dingtalk:bob", { cookie });
+    expect(byId.json()).toEqual({
+      users: [
+        { id: "dingtalk:carol", unavailable: true },
+        { id: "dingtalk:bob", name: "Bob", departments: [{ id: "dingtalk:finance", name: "财务部" }] },
+        { id: "dingtalk:dave", unavailable: true },
+        { id: "dingtalk:ghost", unavailable: true },
+      ],
+    });
+
+    for (const bad of ["pageSize=51", "page=0", "ids=", `ids=${Array.from({ length: 51 }, (_, i) => `u${i}`).join(",")}`, "q=a&q=b"]) {
+      expect((await call(app, `/__ferry/users?${bad}`, { cookie })).statusCode).toBe(400);
+    }
+  });
+
+  it("/__ferry/app 返回当前负责人,转交后变成新负责人", async () => {
+    const { app, addApp, visit, service, authz } = await setup();
+    await addApp("ledger");
+    const cookie = await visit("A002");
+    expect((await call(app, "/__ferry/app", { cookie })).json()).toEqual({ name: "ledger", owner: { id: "dingtalk:alice", name: "张三" } });
+    await service.transferApp(alice, "ledger", "dingtalk:bob");
+    expect((await call(app, "/__ferry/app", { cookie })).json()).toEqual({ name: "ledger", owner: { id: "dingtalk:bob", name: "Bob" } });
+    expect((await authz("ledger.apps.test", "/", { cookie })).headers["x-ferry-app-owner-id"]).toBe("dingtalk:bob");
+  });
+
+  it("没登录、别的网站的页面、不在可见范围、应用停用时都拿不到数据", async () => {
+    const { app, addApp, visit, service } = await setup();
+    await addApp("ledger", { visibility: "company" });
+    await addApp("other", { visibility: "company" });
+    const carol = await visit("B001");
+    expect((await call(app, "/__ferry/app", { cookie: carol })).statusCode).toBe(200);
+
+    expect((await call(app, "/__ferry/users")).statusCode).toBe(401);
+    // cookie 只认签发它的应用域名
+    expect((await call(app, "/__ferry/users", { cookie: carol }, "other.apps.test")).statusCode).toBe(401);
+    for (const site of ["cross-site", "same-site"]) {
+      const res = await call(app, "/__ferry/users", { cookie: carol, "sec-fetch-site": site });
+      expect(res.statusCode).toBe(403);
+      expect(res.json().error).toBe("cross_site");
+    }
+    expect((await call(app, "/__ferry/users", { cookie: carol }, "missing.apps.test")).statusCode).toBe(404);
+
+    await service.setVisibility(alice, "ledger", "department");
+    const denied = await call(app, "/__ferry/users", { cookie: carol });
+    expect(denied.statusCode).toBe(403);
+    expect(denied.body).not.toContain("Bob");
+
+    const bob = await visit("A002");
+    await service.disableApp({ ...alice, isAdmin: true }, "ledger", "紧急停用");
+    expect((await call(app, "/__ferry/app", { cookie: bob })).statusCode).toBe(403);
   });
 });

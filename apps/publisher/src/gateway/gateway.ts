@@ -1,9 +1,11 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 import type { Directory } from "../adapters/types";
+import type { Viewer } from "../authz/decide";
 import { PAGE_STYLE } from "../api/pages";
 import { readCookies } from "../identity";
 import type { PublisherService } from "../service";
+import type { AppRecord } from "../workflow/store";
 
 /**
  * 登录网关:Traefik 在把请求转给员工应用之前,先调用 Ferry 的 /authz(forwardAuth)。
@@ -30,7 +32,11 @@ export const IDENTITY_HEADERS = {
   departments: "x-ferry-user-departments",
   /** 所属部门的名称,和上面的 ID 一一对应:每个名称单独百分号编码后用逗号连起来(名称里的逗号会被编码) */
   departmentNames: "x-ferry-user-department-names",
+  /** 应用当前负责人的用户 ID:应用把负责人当作默认的应用管理员,和访问者 ID 相同就是负责人本人;转交后自动换成新负责人 */
+  appOwner: "x-ferry-app-owner-id",
 } as const;
+/** 不在可见范围时的提示(访问应用和应用页面里调用 /__ferry/ 接口时一样) */
+export const NO_ACCESS = "你没有权限访问这个应用。请联系应用负责人(或他的部门负责人)调整可见范围";
 /** Ferry 自己的健康检查带的请求头。网关在放行后把它删掉,应用收不到 */
 export const HEALTH_HEADER = "x-ferry-health";
 
@@ -76,7 +82,7 @@ export class Gateway {
 
   constructor(
     private readonly service: PublisherService,
-    private readonly directory: Directory,
+    readonly directory: Directory,
     private readonly config: GatewayConfig,
   ) {}
 
@@ -119,11 +125,11 @@ export class Gateway {
     const url = new URL(uri, "http://x");
     if (url.pathname === CALLBACK_PATH) return this.callback(host, url);
 
-    const userId = await this.readAppCookie(headers, host);
-    if (!userId || !(await this.directory.isActive(userId))) return this.toLogin(host, uri);
-
-    const viewer = { id: userId, departments: await this.directory.departmentsOf(userId) };
-    if (!(await this.service.canView(app, viewer))) return page(403, "你没有权限访问这个应用。请联系应用负责人(或他的部门负责人)调整可见范围");
+    const visitor = await this.visitor(headers, host, app);
+    if (visitor === "login") return this.toLogin(host, uri);
+    if (visitor === "forbidden") return page(403, NO_ACCESS);
+    const userId = visitor.id;
+    const viewer = visitor;
 
     try {
       this.config.onAllowed?.(app.name, userId);
@@ -141,9 +147,22 @@ export class Gateway {
         [IDENTITY_HEADERS.name]: encodeURIComponent(name),
         [IDENTITY_HEADERS.departments]: viewer.departments.join(","),
         [IDENTITY_HEADERS.departmentNames]: departmentNames.map(encodeURIComponent).join(","),
+        [IDENTITY_HEADERS.appOwner]: app.ownerId,
       },
       body: "",
     };
+  }
+
+  /**
+   * 应用 cookie 对应的访问者能不能打开这个应用(不管应用是否停用,调用方先判断)。
+   * /authz 和应用页面里调用的 /__ferry/ 接口都用它,两边的规则不会不一致:
+   * 没有有效 cookie 或已离职 → "login";不在可见范围 → "forbidden"
+   */
+  async visitor(headers: IncomingHttpHeaders, host: string, app: AppRecord): Promise<Viewer | "login" | "forbidden"> {
+    const userId = await this.readAppCookie(headers, host);
+    if (!userId || !(await this.directory.isActive(userId))) return "login";
+    const viewer = { id: userId, departments: await this.directory.departmentsOf(userId) };
+    return (await this.service.canView(app, viewer)) ? viewer : "forbidden";
   }
 
   /** Ferry 这边:已登录的人要去某个应用,签一次性票据跳回去。host 必须是在线的应用,防止被当成跳转器 */

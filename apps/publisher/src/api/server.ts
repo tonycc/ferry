@@ -21,6 +21,7 @@ import type { AnalyticsService } from "../analytics/service";
 import type { UpdateChecker } from "../update/checker";
 import { type HostFilterOptions, registerHostFilter } from "./host-filter";
 import { registerSetupGate, registerSetupRoutes, type SetupRouteOptions } from "./setup-routes";
+import { registerAppApi } from "../gateway/app-api";
 import type { Gateway } from "../gateway/gateway";
 import type { DingTalkSync } from "../org/dingtalk-sync";
 import type { DingTalkSettings } from "../dingtalk/settings";
@@ -314,6 +315,8 @@ export function buildServer(
         return reply.status(result.status).headers(result.headers).send(result.body);
       },
     });
+    // 应用页面里调用的接口:查这个应用能用的同事、查负责人(任务 3.16)
+    registerAppApi(app, { service, gateway });
   }
 
   // ---- 给 agent 用的 MCP 入口(无状态:每个请求一个实例) ----

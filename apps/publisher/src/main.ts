@@ -144,6 +144,7 @@ if (config.FERRY_PLATFORM === "dokploy") {
     new DokployClient({ baseUrl: config.DOKPLOY_URL, apiKey: config.DOKPLOY_API_KEY }),
     {
       https: instance.appsUrlScheme === "https",
+      appsDomain: instance.appsDomain,
       backupKeep: config.BACKUP_KEEP,
       appLimits: limits(config.APP_CPU_LIMIT, config.APP_MEMORY_LIMIT_MB),
       databaseLimits: limits(config.DB_CPU_LIMIT, config.DB_MEMORY_LIMIT_MB),
