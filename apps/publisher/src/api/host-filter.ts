@@ -58,6 +58,8 @@ export function registerHostFilter(app: FastifyInstance, options: HostFilterOpti
       return;
     }
     if (hostname.endsWith(appsSuffix)) {
+      // 应用域名下的 /__ferry/ 由 Traefik 直接转给 Ferry:不认识的接口说没有,别说应用打不开
+      if (req.url.startsWith("/__ferry/")) return reply.status(404).send({ error: "not_found", message: "没有这个接口" });
       let page = errorPage(404, "这个应用不存在或已下线");
       if (await options.appExists?.(hostname)) {
         const proto = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";
