@@ -14,7 +14,7 @@ import { storeCases, type StoreCase } from "../test/stores";
 import { Engine } from "../workflow/engine";
 import { SecretBox } from "../secrets";
 import { MemoryStore } from "../workflow/store";
-import { AuthService, OAUTH_ACCESS_PREFIX, OAUTH_REFRESH_PREFIX, OAuthGrantError, TOKEN_PREFIX } from "./service";
+import { AuthService, DEFAULT_INITIAL_PASSWORD, OAUTH_ACCESS_PREFIX, OAUTH_REFRESH_PREFIX, OAuthGrantError, TOKEN_PREFIX } from "./service";
 import { MemoryAuthStore, type AuthStore } from "./store";
 
 function org(overrides: { aliceActive?: boolean } = {}): OrgSnapshot {
@@ -343,7 +343,7 @@ describe.each(storeCases("ferry_test_auth_shared"))("统一初始密码:$name", 
 
   it("没有自己密码的员工用统一初始密码登录后必须先改;改完统一初始密码对他不再有效", async () => {
     const { auth, store, shared, audit } = await setupShared(storeCase.createAuth());
-    expect(shared).toMatch(/^\w{4}-\w{4}-\w{4}$/);
+    expect(shared).toBe(DEFAULT_INITIAL_PASSWORD);
     expect((await store.getInitialPassword())?.secret).not.toContain(shared);
     // 重复初始化不换密码
     await auth.initInitialPassword();
@@ -706,7 +706,7 @@ describe("HTTP 入口的身份", () => {
 
     const bob = await login("13800000002");
     const view = (await app.inject({ method: "GET", url: "/api/admin/initial-password", headers: { cookie: bob } })).json();
-    expect(view).toMatchObject({ enabled: true, password: expect.stringMatching(/^\w{4}-\w{4}-\w{4}$/) });
+    expect(view).toMatchObject({ enabled: true, password: DEFAULT_INITIAL_PASSWORD });
     expect((await app.inject({ method: "POST", url: "/api/admin/initial-password/rotate", headers: { cookie: bob } })).statusCode).toBe(403);
     const rotated = (await app.inject({ method: "POST", url: "/api/admin/initial-password/rotate", headers: { cookie: bob, ...ORIGIN } })).json();
     expect(rotated.password).not.toBe(view.password);

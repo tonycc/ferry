@@ -102,6 +102,12 @@ export interface InitialPasswordOptions {
   isAdmin: (userId: string) => Promise<boolean>;
 }
 
+/**
+ * 系统初始化时的统一初始密码,方便管理员通知员工。管理员在人员页“换一个”时仍随机生成。
+ * 首次登录后必须改成自己的密码,且不能和它一样
+ */
+export const DEFAULT_INITIAL_PASSWORD = "Aa888888";
+
 /** 统一初始密码明文加密时的作用域(和应用密钥分开) */
 const INITIAL_SCOPE = ["__ferry__", "INITIAL_PASSWORD"] as const;
 
@@ -166,10 +172,10 @@ export class AuthService {
     this.config = { ...DEFAULT_AUTH_CONFIG, ...config };
   }
 
-  /** 启动时调用:还没有统一初始密码就生成一个 */
+  /** 启动时调用:还没有统一初始密码就设为 DEFAULT_INITIAL_PASSWORD;已有的不改 */
   async initInitialPassword(): Promise<void> {
     if (!this.initial || (await this.store.getInitialPassword())) return;
-    await this.store.createInitialPassword(await this.newInitialRecord(generateInitialPassword(), undefined));
+    await this.store.createInitialPassword(await this.newInitialRecord(DEFAULT_INITIAL_PASSWORD, undefined));
   }
 
   /** 人员页上显示的统一初始密码;没开时返回 undefined */
