@@ -520,9 +520,10 @@ onMounted(() => void load());
   flex-shrink: 0;
 }
 .dept-icon.root { background: var(--color-brand-soft); color: var(--color-brand); }
-/* 名称优先完整显示,挤不下时先压缩后面的人数标签;特别长的名称才省略 */
-.dept-name { flex-shrink: 0; max-width: 14em; overflow: hidden; color: var(--color-text-heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+/* 名称优先完整显示:挤不下时先压缩后面的人数标签,还不够才把名称缩成省略号 */
+.dept-name { flex: 0 1 auto; min-width: 2em; max-width: 14em; overflow: hidden; color: var(--color-text-heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .dept-name.root { font-weight: 700; }
+.root-badge, .node .status-tag { flex-shrink: 0; white-space: nowrap; }
 .root-badge {
   padding: 1px 7px;
   border-radius: 999px;
@@ -531,8 +532,10 @@ onMounted(() => void load());
   font-size: 11px;
   font-weight: 600;
 }
+/* 比名称先收缩(收缩系数大),最窄留下开头的人数 */
 .count {
-  min-width: 0;
+  flex-shrink: 100;
+  min-width: 2.5em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -572,11 +575,15 @@ onMounted(() => void load());
   transform: translateY(-50%);
   transition: opacity 0.12s;
 }
-/* 节点上的操作在悬停、键盘聚焦或选中时才显示,部门树不至于太挤 */
+/* 节点上的操作在悬停或键盘聚焦时才显示,选中的行平时也能看到人数和负责人标记 */
 :deep(.el-tree-node__content:hover) .node-actions,
-:deep(.el-tree-node__content:focus-within) .node-actions,
-:deep(.el-tree-node.is-current > .el-tree-node__content) .node-actions { opacity: 1; pointer-events: auto; }
+:deep(.el-tree-node__content:has(:focus-visible)) .node-actions { opacity: 1; pointer-events: auto; }
+/* 触屏没有悬停,点中的行常驻显示操作 */
+@media (hover: none) {
+  :deep(.el-tree-node.is-current > .el-tree-node__content) .node-actions { opacity: 1; pointer-events: auto; }
+}
 :deep(.el-tree-node__content) { height: 44px; border-radius: 10px; transition: background 0.14s; }
+/* 只在键盘聚焦时加底色:鼠标点完按钮后按钮还有焦点,不能让这一行一直像悬停 */
 :deep(.el-tree-node__content:hover),
-:deep(.el-tree-node__content:focus-within) { background: var(--color-brand-hover); }
+:deep(.el-tree-node__content:has(:focus-visible)) { background: var(--color-brand-hover); }
 </style>
