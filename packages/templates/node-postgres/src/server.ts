@@ -62,16 +62,30 @@ function send(res: ServerResponse, status: number, type: string, body: string) {
 const json = (res: ServerResponse, status: number, data: unknown) =>
   send(res, status, "application/json; charset=utf-8", JSON.stringify(data));
 
+/**
+ * 请求体上限。上传文件时文件转成 base64 放在 JSON 里,10 MB 的文件约 13.4 MB,这里留出余量。
+ * 不设上限时,一个超大请求就能把应用的内存用完。
+ */
+const MAX_BODY_BYTES = 16 * 1024 * 1024;
+
+class BodyTooLarge extends Error {}
+
 async function readBody(req: IncomingMessage): Promise<string> {
-  let body = "";
-  for await (const chunk of req) body += chunk;
-  return body;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req as AsyncIterable<Buffer>) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw new BodyTooLarge();
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
 }
 
-/** 读 JSON 请求体;不是合法的 JSON 对象时返回 undefined(调用方回 400) */
+/** 读 JSON 请求体;不是合法的 JSON 对象时返回 undefined(调用方回 400),超过上限时抛出 BodyTooLarge(回 413) */
 async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  const text = await readBody(req);
   try {
-    const value: unknown = JSON.parse((await readBody(req)) || "{}");
+    const value: unknown = JSON.parse(text || "{}");
     return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
   } catch {
     return undefined;
@@ -175,6 +189,13 @@ const server = createServer(async (req, res) => {
     }
     res.writeHead(404).end();
   } catch (err) {
+    if (err instanceof BodyTooLarge) {
+      // 不再读剩下的内容,回完 413 就断开连接
+      res.setHeader("connection", "close");
+      return json(res, 413, { error: "请求内容太大,上限 16 MB" });
+    }
+    // 客户端中途断开(关了页面、断网):连接已经没了,不用回复,也不记错误日志
+    if (req.socket.destroyed) return;
     console.error(err);
     if (!res.headersSent) res.writeHead(500);
     res.end();

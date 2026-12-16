@@ -35,6 +35,11 @@ npm install && npx tsc --noEmit
   用不到角色时可以删掉这部分;角色名和各接口要求的角色按需要改。
 - 修改数据的请求(POST、PUT、DELETE 等)只接受本应用页面发来的 JSON:页面里调用时带上 `content-type: application/json`。
   所有员工应用在同一个上级域名下,别的应用的页面也能带着访问者的登录状态发请求,`server.ts` 的 `fromOwnPage()` 统一拦下这类请求,不要去掉。
+- 上传的文件存进数据库(附件表的 bytea 列),不要写本地磁盘:每次发布、回滚、重启都会换新容器,磁盘上的文件会全部丢失。
+  页面把文件读成 base64 放在 JSON 里提交;单个文件不超过 10 MB,页面和服务端都检查。
+  下载走应用自己的接口并检查权限,都带 `X-Content-Type-Options: nosniff`。只有 png、jpeg、gif、webp 图片可以直接显示(Content-Type 由服务端从这四个里取);
+  其他文件(包括 SVG、HTML)带 `Content-Disposition: attachment`、Content-Type 用 `application/octet-stream`;
+  中文文件名写成 `attachment; filename*=UTF-8''${encodeURIComponent(文件名)}`,直接写 `filename="中文名"` 会报错。
 - 本地调试:直接运行时没有 Ferry 的网关,除了 `/healthz` 都返回 401。请求时自己带上身份请求头,例如
   `curl -H 'X-Ferry-User-Id: me' -H 'X-Ferry-App-Owner-Id: me' http://localhost:3000/`(两个 ID 相同表示负责人)。
 - 页面可以直接在 `server.ts` 里拼 HTML(记得用 `escapeHtml` 转义用户输入),
