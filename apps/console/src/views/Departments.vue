@@ -507,7 +507,8 @@ onMounted(() => void load());
 .tag { margin-left: 6px; }
 :deep(.el-tree-node.is-current > .el-tree-node__content) { background: var(--color-brand-soft); }
 .manager-option { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.node { display: flex; align-items: center; gap: 8px; flex: 1; padding-right: 10px; min-width: 0; }
+/* 背景跟着行(悬停、选中时变色),浮在右边的操作按钮用它盖住下面的标签 */
+.node { position: relative; display: flex; align-items: center; gap: 8px; flex: 1; padding-right: 10px; min-width: 0; background: inherit; }
 .dept-icon {
   display: inline-grid;
   place-items: center;
@@ -519,8 +520,10 @@ onMounted(() => void load());
   flex-shrink: 0;
 }
 .dept-icon.root { background: var(--color-brand-soft); color: var(--color-brand); }
-.dept-name { overflow: hidden; color: var(--color-text-heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
+/* 名称优先完整显示:挤不下时先压缩后面的人数标签,还不够才把名称缩成省略号 */
+.dept-name { flex: 0 1 auto; min-width: 2em; max-width: 14em; overflow: hidden; color: var(--color-text-heading); font-weight: 500; text-overflow: ellipsis; white-space: nowrap; }
 .dept-name.root { font-weight: 700; }
+.root-badge, .node .status-tag { flex-shrink: 0; white-space: nowrap; }
 .root-badge {
   padding: 1px 7px;
   border-radius: 999px;
@@ -529,8 +532,12 @@ onMounted(() => void load());
   font-size: 11px;
   font-weight: 600;
 }
+/* 比名称先收缩(收缩系数大),最窄留下开头的人数 */
 .count {
-  flex-shrink: 0;
+  flex-shrink: 100;
+  min-width: 2.5em;
+  overflow: hidden;
+  text-overflow: ellipsis;
   white-space: nowrap;
   padding: 1px 8px;
   border-radius: var(--radius-tag);
@@ -553,11 +560,30 @@ onMounted(() => void load());
   line-height: 1.6;
 }
 .spacer { flex: 1; }
-.node-actions { display: inline-flex; flex-shrink: 0; align-items: center; gap: 4px; opacity: 0; transition: opacity 0.12s; }
-/* 节点上的操作在悬停、键盘聚焦或选中时才显示,部门树不至于太挤 */
+/* 浮在行的右边,不占名称和标签的宽度 */
+.node-actions {
+  position: absolute;
+  top: 50%;
+  right: 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding-left: 8px;
+  background: inherit;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateY(-50%);
+  transition: opacity 0.12s;
+}
+/* 节点上的操作在悬停或键盘聚焦时才显示,选中的行平时也能看到人数和负责人标记 */
 :deep(.el-tree-node__content:hover) .node-actions,
-:deep(.el-tree-node__content:focus-within) .node-actions,
-:deep(.el-tree-node.is-current > .el-tree-node__content) .node-actions { opacity: 1; }
+:deep(.el-tree-node__content:has(:focus-visible)) .node-actions { opacity: 1; pointer-events: auto; }
+/* 触屏没有悬停,点中的行常驻显示操作 */
+@media (hover: none) {
+  :deep(.el-tree-node.is-current > .el-tree-node__content) .node-actions { opacity: 1; pointer-events: auto; }
+}
 :deep(.el-tree-node__content) { height: 44px; border-radius: 10px; transition: background 0.14s; }
-:deep(.el-tree-node__content:hover) { background: var(--color-brand-hover); }
+/* 只在键盘聚焦时加底色:鼠标点完按钮后按钮还有焦点,不能让这一行一直像悬停 */
+:deep(.el-tree-node__content:hover),
+:deep(.el-tree-node__content:has(:focus-visible)) { background: var(--color-brand-hover); }
 </style>
