@@ -45,6 +45,8 @@ function visitor(req: IncomingMessage) {
     departments: header("x-ferry-user-departments").split(",").filter(Boolean),
     // 部门名称,和 departments 一一对应;每个名称单独百分号编码,用逗号分隔
     departmentNames: header("x-ferry-user-department-names").split(",").filter(Boolean).map(decodeURIComponent),
+    // 是不是这个应用当前的负责人(转交后自动换成新负责人)
+    isOwner: header("x-ferry-app-owner-id") === id,
   };
 }
 

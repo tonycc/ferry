@@ -1,4 +1,5 @@
 import type { FastifyInstance } from "fastify";
+import { APP_API_PATHS } from "../gateway/app-api";
 import { errorPage } from "../gateway/gateway";
 
 export interface HostFilterOptions {
@@ -16,8 +17,11 @@ export interface HostFilterOptions {
   appExists?: (hostname: string) => Promise<boolean>;
 }
 
-/** 不按域名过滤的路径:Traefik 调 /authz 时 Host 是 Ferry 的内部地址;健康检查可能用任何地址 */
-const ANY_HOST_ROUTES = new Set(["/authz", "/healthz"]);
+/**
+ * 不按域名过滤的路径:Traefik 调 /authz 时 Host 是 Ferry 的内部地址;健康检查可能用任何地址;
+ * 应用页面里调用的 /__ferry/ 接口用的是应用的域名(接口自己按域名找应用)
+ */
+const ANY_HOST_ROUTES = new Set<string>(["/authz", "/healthz", ...APP_API_PATHS]);
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
 
 /**
@@ -27,7 +31,7 @@ const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]", "::1"]);
  * - 应用域名下的应用:协议和应用地址的不一样(只开了 http 的应用被用 https 打开)时跳到应用地址;
  *   应用在但路由还没生效时说“暂时打不开”;没有这个应用时返回“应用不存在”页;
  * - 其他域名(包括服务器 IP):404。
- * 本机地址、/authz、/healthz 不过滤。要在其他路由之前注册
+ * 本机地址、/authz、/healthz、应用页面里调用的 /__ferry/ 接口不过滤。要在其他路由之前注册
  */
 export function registerHostFilter(app: FastifyInstance, options: HostFilterOptions): void {
   if (!options.publicUrl) return;
@@ -54,6 +58,8 @@ export function registerHostFilter(app: FastifyInstance, options: HostFilterOpti
       return;
     }
     if (hostname.endsWith(appsSuffix)) {
+      // 应用域名下的 /__ferry/ 由 Traefik 直接转给 Ferry:不认识的接口说没有,别说应用打不开
+      if (req.url.startsWith("/__ferry/")) return reply.status(404).send({ error: "not_found", message: "没有这个接口" });
       let page = errorPage(404, "这个应用不存在或已下线");
       if (await options.appExists?.(hostname)) {
         const proto = req.headers["x-forwarded-proto"] === "https" ? "https" : "http";

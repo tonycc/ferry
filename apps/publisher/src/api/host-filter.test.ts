@@ -108,4 +108,11 @@ describe("按域名分流(Ferry 是 Traefik 上的兜底路由)", () => {
     const app = server({});
     expect((await get(app, "/", { host: "anything.example.com" })).statusCode).toBe(302);
   });
+
+  it("应用域名下不认识的 /__ferry/ 路径返回 404 JSON,不是“应用打不开”页", async () => {
+    const app = server({ publicUrl: "https://ferry.example.com" });
+    const res = await app.inject({ method: "GET", url: "/__ferry/nope", headers: { host: "ledger.apps.example.com" } });
+    expect(res.statusCode).toBe(404);
+    expect(res.json().error).toBe("not_found");
+  });
 });
