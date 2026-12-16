@@ -68,6 +68,29 @@ async function readBody(req: IncomingMessage): Promise<string> {
   return body;
 }
 
+/** 读 JSON 请求体;不是合法的 JSON 对象时返回 undefined(调用方回 400) */
+async function readJson(req: IncomingMessage): Promise<Record<string, unknown> | undefined> {
+  try {
+    const value: unknown = JSON.parse((await readBody(req)) || "{}");
+    return value && typeof value === "object" && !Array.isArray(value) ? (value as Record<string, unknown>) : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * 修改数据的请求只接受本应用页面发来的 JSON。所有员工应用在同一个上级域名下,浏览器把它们当成同站,
+ * 登录状态会随别的应用页面发来的请求一起带上:
+ * - 要求 Content-Type 是 application/json:别的网站发这种请求要先预检,应用不回 CORS 头,浏览器就不会发出去;
+ * - 浏览器带了 Sec-Fetch-Site 时只接受 same-origin。
+ * 新增修改数据的接口也要走这里(createServer 里已经对所有非 GET 请求统一检查)
+ */
+function fromOwnPage(req: IncomingMessage): boolean {
+  const site = req.headers["sec-fetch-site"];
+  if (site !== undefined && site !== "same-origin") return false;
+  return (req.headers["content-type"] ?? "").split(";")[0]?.trim().toLowerCase() === "application/json";
+}
+
 interface Item {
   id: number;
   title: string;
@@ -83,7 +106,11 @@ const server = createServer(async (req, res) => {
     }
     const url = new URL(req.url ?? "/", "http://app");
     const who = visitor(req);
-    if (!who) return json(res, 401, { error: "没有访问者身份" });
+    // 经 Ferry 打开时一定有身份;本地调试时自己带上请求头,见 README
+    if (!who) return json(res, 401, { error: "没有访问者身份:请经 Ferry 打开应用(本地调试时带上 X-Ferry-User-Id 请求头)" });
+    if (req.method !== "GET" && req.method !== "HEAD" && !fromOwnPage(req)) {
+      return json(res, 403, { error: "只接受本应用页面发来的 JSON 请求" });
+    }
     const role = await roleOf(who);
 
     if (url.pathname === "/api/me") return json(res, 200, { id: who.id, name: who.name, role: role ?? null });
@@ -96,10 +123,17 @@ const server = createServer(async (req, res) => {
         const { rows } = await pool.query("select user_id as id, name, role from members order by name");
         return json(res, 200, rows);
       }
-      const id = decodeURIComponent(url.pathname.slice("/api/members/".length));
-      if (!url.pathname.startsWith("/api/members/") || !id) return json(res, 404, { error: "没有这个接口" });
+      if (!url.pathname.startsWith("/api/members/")) return json(res, 404, { error: "没有这个接口" });
+      let id: string;
+      try {
+        id = decodeURIComponent(url.pathname.slice("/api/members/".length));
+      } catch {
+        return json(res, 400, { error: "用户 ID 编码不对" });
+      }
+      if (!id) return json(res, 404, { error: "没有这个接口" });
       if (req.method === "PUT") {
-        const input = JSON.parse((await readBody(req)) || "{}") as { name?: unknown; role?: unknown };
+        const input = await readJson(req);
+        if (!input) return json(res, 400, { error: "请求内容要是 JSON 对象" });
         const name = String(input.name ?? "").trim();
         if (!name || !ROLES.includes(input.role as Role)) return json(res, 400, { error: "姓名不能为空,角色只能是 admin 或 editor" });
         await pool.query(
@@ -118,7 +152,8 @@ const server = createServer(async (req, res) => {
 
     if (url.pathname === "/items" && req.method === "POST") {
       if (!role) return json(res, 403, { error: "你只能查看,需要编辑权限请联系管理员" });
-      const input = JSON.parse((await readBody(req)) || "{}") as { title?: unknown };
+      const input = await readJson(req);
+      if (!input) return json(res, 400, { error: "请求内容要是 JSON 对象" });
       const title = String(input.title ?? "").trim();
       if (!title) return json(res, 400, { error: "title 不能为空" });
       const { rows } = await pool.query<Item>(
@@ -176,13 +211,20 @@ async function load() {
   const members = await api("/api/members");
   const list = document.getElementById("members");
   list.replaceChildren();
-  if (members.length === 0) return;
-  // 按 ID 批量查:离职的和不再能打开应用的都返回 unavailable
-  const { users } = await api("/__ferry/users?ids=" + members.map((m) => encodeURIComponent(m.id)).join(","));
-  const unavailable = new Set(users.filter((u) => u.unavailable).map((u) => u.id));
+  // 按 ID 批量查(一次最多 50 个):离职的和不再能打开应用的都返回 unavailable。查不到时照样列出成员,只是不标
+  const unavailable = new Set();
+  try {
+    for (let i = 0; i < members.length; i += 50) {
+      const ids = members.slice(i, i + 50).map((m) => encodeURIComponent(m.id)).join(",");
+      const { users } = await api("/__ferry/users?ids=" + ids);
+      for (const u of users) if (u.unavailable) unavailable.add(u.id);
+    }
+  } catch (err) {
+    console.warn("查成员是否还能使用失败", err);
+  }
   for (const m of members) {
     const note = unavailable.has(m.id) ? "(已不能使用这个应用,可以移除)" : "";
-    list.append(item(m.name + " - " + roleNames[m.role] + note, [["移除", () => api("/api/members/" + encodeURIComponent(m.id), { method: "DELETE" }).then(load)]]));
+    list.append(item(m.name + " - " + roleNames[m.role] + note, [["移除", () => api("/api/members/" + encodeURIComponent(m.id), { method: "DELETE", headers: { "content-type": "application/json" } }).then(load)]]));
   }
 }
 document.getElementById("search").onclick = async () => {

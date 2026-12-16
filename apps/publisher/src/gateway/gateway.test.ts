@@ -241,6 +241,8 @@ describe("登录网关", () => {
     expect((await authz("ledger.apps.test", "/", { cookie, "x-ferry-user-id": "dingtalk:carol" })).statusCode).toBe(400);
     expect((await authz("ledger.apps.test", "/", { cookie, x_ferry_user_id: "dingtalk:carol" })).statusCode).toBe(400);
     expect((await authz("ledger.apps.test", "/", { cookie, x_ferry_health: "whatever" })).statusCode).toBe(400);
+    expect((await authz("ledger.apps.test", "/", { cookie, "x-ferry-app-owner-id": "dingtalk:carol" })).statusCode).toBe(400);
+    expect((await authz("ledger.apps.test", "/", { cookie, x_ferry_app_owner_id: "dingtalk:carol" })).statusCode).toBe(400);
   });
 
   it("健康检查口令:只对自己的域名、自己的健康检查路径、GET 有效", async () => {
@@ -562,7 +564,7 @@ describe("应用页面里调用的 /__ferry/ 接口", () => {
       ],
     });
 
-    for (const bad of ["pageSize=51", "page=0", "ids=", `ids=${Array.from({ length: 51 }, (_, i) => `u${i}`).join(",")}`, "q=a&q=b"]) {
+    for (const bad of ["pageSize=51", "page=0", "ids=", "ids=a&q=b", "ids=a&department=d", `ids=${Array.from({ length: 51 }, (_, i) => `u${i}`).join(",")}`, "q=a&q=b"]) {
       expect((await call(app, `/__ferry/users?${bad}`, { cookie })).statusCode).toBe(400);
     }
   });

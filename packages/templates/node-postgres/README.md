@@ -33,5 +33,9 @@ npm install && npx tsc --noEmit
   负责人始终是管理员(请求头 `X-Ferry-App-Owner-Id` 和访问者 ID 相同);管理员在 `/members` 页面里搜同事
   (页面调用 Ferry 的 `/__ferry/users`)、分配角色;不在成员表里的人只能看。权限在服务端每个接口里判断。
   用不到角色时可以删掉这部分;角色名和各接口要求的角色按需要改。
+- 修改数据的请求(POST、PUT、DELETE 等)只接受本应用页面发来的 JSON:页面里调用时带上 `content-type: application/json`。
+  所有员工应用在同一个上级域名下,别的应用的页面也能带着访问者的登录状态发请求,`server.ts` 的 `fromOwnPage()` 统一拦下这类请求,不要去掉。
+- 本地调试:直接运行时没有 Ferry 的网关,除了 `/healthz` 都返回 401。请求时自己带上身份请求头,例如
+  `curl -H 'X-Ferry-User-Id: me' -H 'X-Ferry-App-Owner-Id: me' http://localhost:3000/`(两个 ID 相同表示负责人)。
 - 页面可以直接在 `server.ts` 里拼 HTML(记得用 `escapeHtml` 转义用户输入),
   也可以在页面里用浏览器端的 JavaScript 调用应用自己的 JSON 接口。

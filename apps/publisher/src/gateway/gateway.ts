@@ -97,7 +97,8 @@ export class Gateway {
     // 下划线形式(X_Ferry_User_Id)网关删不掉,而有的框架会把它当成同一个请求头,所以整个请求拒绝
     for (const name of Object.keys(headers)) {
       const normalized = name.toLowerCase().replace(/_/g, "-");
-      if (normalized.startsWith("x-ferry-user") || (name.includes("_") && normalized.startsWith("x-ferry-"))) {
+      const identity = normalized.startsWith("x-ferry-user") || normalized === IDENTITY_HEADERS.appOwner;
+      if (identity || (name.includes("_") && normalized.startsWith("x-ferry-"))) {
         return page(400, "请求里带了不允许的请求头");
       }
     }

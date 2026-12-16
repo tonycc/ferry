@@ -142,6 +142,7 @@ export function parseUsersQuery(raw: Record<string, unknown>): UsersQuery | stri
   if (!Number.isInteger(page) || page < 1) return "page 要是从 1 开始的整数";
   if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > MAX_PAGE_SIZE) return `pageSize 要是 1 到 ${MAX_PAGE_SIZE} 的整数`;
   if (values.ids !== undefined) {
+    if (values.q || values.department) return "ids 不能和 q、department 一起用:按 ID 查询时不做筛选";
     const ids = [...new Set(values.ids.split(",").map((id) => id.trim()).filter(Boolean))];
     if (ids.length === 0) return "ids 不能为空";
     if (ids.length > MAX_PAGE_SIZE) return `ids 一次最多 ${MAX_PAGE_SIZE} 个`;
