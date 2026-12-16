@@ -192,8 +192,10 @@ const server = createServer(async (req, res) => {
     if (err instanceof BodyTooLarge) {
       // 不再读剩下的内容,回完 413 就断开连接
       res.setHeader("connection", "close");
-      return json(res, 413, { error: "请求内容太大:单个文件不能超过 10 MB" });
+      return json(res, 413, { error: "请求内容太大,上限 16 MB" });
     }
+    // 客户端中途断开(关了页面、断网):连接已经没了,不用回复,也不记错误日志
+    if (req.socket.destroyed) return;
     console.error(err);
     if (!res.headersSent) res.writeHead(500);
     res.end();

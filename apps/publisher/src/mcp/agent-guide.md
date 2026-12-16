@@ -75,8 +75,11 @@ Ferry 把员工做的网页应用发布到公司服务器上,给同事使用。�
    写在磁盘上的文件会全部丢失,而且找不回来。做法:新建一张附件表(bytea 列存内容,另存文件名、类型、大小、上传人 ID),
    页面把文件读成 base64 放在 JSON 里提交(修改数据的请求只接受 JSON),服务端解码后写库。
    单个文件不超过 10 MB,页面和服务端都要检查,超过时提示用户;要存更大的文件或大量文件时,告诉用户 Ferry 目前不支持。
-   下载经过应用自己的接口,按访问者身份检查权限;返回时带 `Content-Disposition: attachment` 和 `X-Content-Type-Options: nosniff`,
-   只有图片可以在页面里直接显示,不要把用户上传的 HTML、SVG 当网页返回。static 模板没有数据库,要上传文件就用 node-postgres。
+   下载经过应用自己的接口,按访问者身份检查权限,返回时都带 `X-Content-Type-Options: nosniff`。
+   只有类型是 image/png、image/jpeg、image/gif、image/webp 之一的文件可以在页面里直接显示,Content-Type 由服务端从这四个里取;
+   其他文件(包括 SVG、HTML)一律带 `Content-Disposition: attachment` 下载,Content-Type 用 application/octet-stream。
+   文件名有中文时这样写:`attachment; filename*=UTF-8''${encodeURIComponent(文件名)}`,直接写 filename="中文名" 会让接口报错。
+   static 模板没有数据库,要上传文件就用 node-postgres。
 
 ## 发布前先向用户确认
 
