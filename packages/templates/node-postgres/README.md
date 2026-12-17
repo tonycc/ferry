@@ -10,17 +10,17 @@ TypeScript(Node.js 标准库的 http 模块)加 PostgreSQL 的网页应用。适
 - `migrations/`:数据库结构变更,按文件名顺序执行,每个文件只执行一次。改表结构时新增一个文件(如 `002_add_amount.sql`),不要改已经发布过的文件。
 - `package.json`:依赖。运行时用的写在 `dependencies`,只在编译时用的(类型定义等)写在 `devDependencies`,版本号要真实存在。
 - `tsconfig.json`:TypeScript 设置(严格模式),一般不用改。
-- `Dockerfile`:构建时先做类型检查并编译到 `dist/`,类型错误会让发布失败。一般不用改。
+- `Dockerfile`:构建时运行 `package.json` 的 `build` 脚本(模板里是 `tsc`:类型检查并编译到 `dist/`),类型错误会让发布失败。由 Ferry 托管,改了也不生效。
 
 ## 发布前先自己检查
 
 本地有 Node.js 时,发布前在应用目录里运行:
 
 ```bash
-npm install && npx tsc --noEmit
+npm install && npm run build
 ```
 
-没有报错再打包发布,类型错误(字段名写错、参数类型不对)在这一步就能发现。
+没有报错再打包发布,类型错误(字段名写错、参数类型不对)和前端打包错误在这一步就能发现。
 打包时不要把 `node_modules` 和 `dist` 打进代码包。
 
 ## 约定
@@ -44,3 +44,77 @@ npm install && npx tsc --noEmit
   `curl -H 'X-Ferry-User-Id: me' -H 'X-Ferry-App-Owner-Id: me' http://localhost:3000/`(两个 ID 相同表示负责人)。
 - 页面可以直接在 `server.ts` 里拼 HTML(记得用 `escapeHtml` 转义用户输入),
   也可以在页面里用浏览器端的 JavaScript 调用应用自己的 JSON 接口。
+
+## 用 Vue 或 React 写页面
+
+页面多、交互复杂,或者用户要用 Vue、React 时,仍用这个模板,在里面加一个 Vite 前端,不要换别的模板或框架:
+
+1. 前端源码放在 `web/`(入口 `web/index.html`),在应用根目录加 `vite.config.ts`,把产物输出到 `dist/public`:
+
+   ```ts
+   import { defineConfig } from "vite";
+   import vue from "@vitejs/plugin-vue"; // React 用 @vitejs/plugin-react
+
+   export default defineConfig({
+     root: "web",
+     plugins: [vue()],
+     build: { outDir: "../dist/public", emptyOutDir: true },
+     // 本地开发时把接口转给 server.ts。没有 Ferry 的网关,要自己带上身份请求头(两个 ID 相同表示负责人)
+     server: {
+       proxy: { "/api": { target: "http://localhost:3000", headers: { "X-Ferry-User-Id": "me", "X-Ferry-App-Owner-Id": "me" } } },
+     },
+   });
+   ```
+
+2. `package.json` 的 `build` 改成 `"vite build && tsc"`。`vite`、插件和 `vue` / `react`、`react-dom` 等前端依赖
+   都写在 `devDependencies`:它们在构建时打包进页面,运行时用不到。`tsconfig.json` 不用改,它只编译 `src/`。
+3. 服务端仍是 `src/server.ts`,接口都放在 `/api/` 下(页面里调用时同样要带 `content-type: application/json`),
+   删掉模板里返回 HTML 的 `/` 路由,在 `createServer` 的最后、`404` 之前加上返回页面的代码:
+
+   ```ts
+   import { readFile } from "node:fs/promises";
+   import { extname, join, resolve, sep } from "node:path";
+   import { fileURLToPath } from "node:url";
+
+   /** Vite 打包出的页面:编译后 server.js 在 dist/,页面在 dist/public/ */
+   const PUBLIC_DIR = fileURLToPath(new URL("./public/", import.meta.url));
+   const TYPES: Record<string, string> = {
+     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
+     ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
+     ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff",
+   };
+
+   /** 返回页面文件;没有扩展名的路径(前端路由,如 /orders/3)都返回 index.html。找不到时返回 false */
+   async function servePage(req: IncomingMessage, pathname: string, res: ServerResponse): Promise<boolean> {
+     let file: string;
+     try {
+       file = resolve(PUBLIC_DIR, "." + decodeURIComponent(pathname));
+     } catch {
+       return false;
+     }
+     if (!file.startsWith(PUBLIC_DIR) && file + sep !== PUBLIC_DIR) return false;
+     if (!extname(file)) file = join(PUBLIC_DIR, "index.html");
+     try {
+       const body = await readFile(file);
+       res.writeHead(200, {
+         "content-type": TYPES[extname(file)] ?? "application/octet-stream",
+         "x-content-type-options": "nosniff",
+         // assets/ 里的文件名带内容哈希,可以长期缓存;index.html 每次都要取新的,发布后同事才能看到新版本
+         "cache-control": file.includes(`${sep}assets${sep}`) ? "public, max-age=31536000, immutable" : "no-cache",
+       });
+       res.end(req.method === "HEAD" ? undefined : body);
+       return true;
+     } catch {
+       return false;
+     }
+   }
+   ```
+
+   ```ts
+   // createServer 里,其他路由之后:
+   if ((req.method === "GET" || req.method === "HEAD") && !url.pathname.startsWith("/api/") && (await servePage(req, url.pathname, res))) return;
+   res.writeHead(404).end();
+   ```
+
+4. 本地开发:一个终端运行 `npm run build && node dist/server.js`(改了服务端后重新运行),另一个运行 `npx vite` 调页面。
+

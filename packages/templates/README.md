@@ -19,6 +19,8 @@ agent 为员工新建应用时,从这里的模板起步。模板定得越死,自
 
 模板只用 Node.js 一套运行环境,代码用 TypeScript,构建时做类型检查(以后内网镜像源只需要准备 npm 一套)。
 每个模板的 README.md 第一段是给 agent 看的简介,`list_templates` 会返回它。
+改模板的 Dockerfile 时,把改之前的版本放进模板目录的 `.retired-dockerfiles/`:已上线应用的代码包里还是旧版,
+和这些一致时上传不会提示“自定义 Dockerfile 已忽略”。
 
 目前的模板:
 

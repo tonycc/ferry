@@ -50,6 +50,18 @@ export class TemplateLibrary {
     return content;
   }
 
+  /**
+   * 模板以前用过的 Dockerfile,放在模板目录的 .retired-dockerfiles/ 下(隐藏目录,不发给 agent)。
+   * 已上线应用的代码包里还是当时从模板拿的 Dockerfile:和这些一致时不算自定义,上传时不提示“已忽略”。
+   * 改模板 Dockerfile 时,把改之前的版本放进这个目录
+   */
+  async retiredDockerfiles(name: string): Promise<string[]> {
+    if (!(await this.names()).includes(name)) return [];
+    const dir = join(this.dir, name, ".retired-dockerfiles");
+    const files = await readdir(dir).catch(() => [] as string[]);
+    return Promise.all(files.sort().map((file) => readFile(join(dir, file), "utf8")));
+  }
+
   /** 模板的全部文件;没有这个模板时返回 undefined */
   async get(name: string): Promise<TemplateFile[] | undefined> {
     if (!(await this.names()).includes(name)) return undefined;
