@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowRight,
   CircleCheck,
+  Compass,
   Connection,
   Cpu,
   Document,
@@ -47,6 +48,7 @@ const groups: NavGroup[] = [
     label: "工作台",
     items: [
       { path: "/apps", label: "我的应用", hint: "查看与管理已发布应用", icon: markRaw(Grid) },
+      { path: "/available", label: "可用应用", hint: "打开同事开放给我的应用", icon: markRaw(Compass) },
       { path: "/tokens", label: "个人令牌", hint: "配置 Claude Code / Antigravity / Codex", icon: markRaw(Key) },
     ],
   },
