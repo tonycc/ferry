@@ -184,6 +184,19 @@ describe("agent 接入", () => {
     expect(readZipFile(saved2, "Dockerfile")?.toString("utf8")).toBe(expectedDockerfile);
     expect(readZipFile(saved2, "src/Dockerfile")?.toString("utf8")).toBe("# 子目录文件不受影响\n");
 
+    // 2b) 已上线应用的代码包里是模板以前的 Dockerfile:照样替换为现在的模板,但不算自定义,不报 notice
+    const retired = await templates.retiredDockerfiles("node-postgres");
+    expect(retired.length).toBeGreaterThan(0);
+    expect(retired).not.toContain(expectedDockerfile);
+    const pOld = await service.prepareApp(alice, "expense");
+    const rOld = await service.receiveUpload(
+      pOld.uploadUrl.split("/").pop()!,
+      makeZip({ "app.yaml": EXPENSE_YAML, Dockerfile: retired[0]!.replaceAll("\n", "\r\n") }),
+    );
+    expect(rOld.notice).toBeUndefined();
+    const savedOld = (await adapters.archives.read("expense", pOld.version))!;
+    expect(readZipFile(savedOld, "Dockerfile")?.toString("utf8")).toBe(expectedDockerfile);
+
     // 3) Engine 部署兜底:就算磁盘里存的是升级前未经上传过滤的历史旧包,部署给平台前也会被再次强制覆盖
     let deployedZip: Buffer | undefined;
     const origDeploy = adapters.platform.deploy.bind(adapters.platform);

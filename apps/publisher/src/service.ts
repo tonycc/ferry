@@ -429,7 +429,8 @@ export class PublisherService {
     if (this.config.templates) {
       const templateDockerfile = await this.config.templates.dockerfile(manifest.template);
       if (!templateDockerfile) throw new Error(`找不到模板 ${manifest.template} 的托管 Dockerfile`);
-      if (hasCustomZipDockerfile(zip, templateDockerfile)) {
+      const retired = await this.config.templates.retiredDockerfiles(manifest.template);
+      if (hasCustomZipDockerfile(zip, [templateDockerfile, ...retired])) {
         notice =
           `代码包里的 Dockerfile 与模板 ${manifest.template} 不一致,已忽略并替换为平台托管的模板 Dockerfile:` +
           "构建配置由平台统一托管,不支持自定义修改";

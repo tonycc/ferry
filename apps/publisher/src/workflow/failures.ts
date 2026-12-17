@@ -30,7 +30,7 @@ export function deployFailure(reason: FailureReason, manifest: Manifest): Failur
         message: "构建失败(按模板 Dockerfile 构建镜像时出错)",
         hint:
           "看 logs 末尾的报错修复后重新发布。常见原因:TypeScript 类型错误(logs 里有 文件(行,列): error TS…," +
-          "本地可以先运行 npx tsc --noEmit 检查)、package.json 里的依赖名或版本号不存在、" +
+          "本地可以先运行 npm run build 检查)、前端打包(vite build)报错、package.json 里的依赖名或版本号不存在、" +
           "缺少模板要求的目录或文件(如 package.json、tsconfig.json、migrations 或 public)。" +
           "注意 Dockerfile 由平台按模板强制托管,修改代码包里的 Dockerfile 不会生效",
       };

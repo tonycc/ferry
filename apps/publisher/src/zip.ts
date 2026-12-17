@@ -201,9 +201,14 @@ export function readZipFile(data: Buffer, name: string, maxBytes = 64 * 1024): B
 
 /**
  * 判断原 zip 是否带了与平台模板不一致的自定义 Dockerfile(忽略 Windows \r\n 差异;空占位符不计)。
+ * canonical 可以给多份:模板现在的和以前用过的,和其中任何一份一致都不算自定义。
  * 多个 Dockerfile 变体、同名目录或超大无法解码的 Dockerfile 一律视为自定义并触发覆盖提醒。
  */
-export function hasCustomZipDockerfile(data: Buffer, canonical: string, maxBytes = 64 * 1024): boolean {
+export function hasCustomZipDockerfile(
+  data: Buffer,
+  canonical: string | readonly string[],
+  maxBytes = 64 * 1024,
+): boolean {
   const entries = zipEntries(data);
   if (!entries) return false;
   const matched = entries.filter((e) => !hasUnsafeZipPath(e.name) && isRootDockerfile(e.name));
@@ -215,7 +220,8 @@ export function hasCustomZipDockerfile(data: Buffer, canonical: string, maxBytes
   if (!buf) return true;
   const norm = (s: string) => s.replaceAll("\r\n", "\n").trim();
   const actual = norm(buf.toString("utf8"));
-  return actual.length > 0 && actual !== norm(canonical);
+  const known = typeof canonical === "string" ? [canonical] : canonical;
+  return actual.length > 0 && !known.some((text) => norm(text) === actual);
 }
 
 /**
