@@ -68,6 +68,7 @@ npm install && npm run build
 
 2. `package.json` 的 `build` 改成 `"vite build && tsc"`。`vite`、插件和 `vue` / `react`、`react-dom` 等前端依赖
    都写在 `devDependencies`:它们在构建时打包进页面,运行时用不到。`tsconfig.json` 不用改,它只编译 `src/`。
+   不打包、原样复制的文件(图标、图片等)放在 `web/public/`,但不要在里面建 `assets` 目录:它会和打包产物混在一起。
 3. 服务端仍是 `src/server.ts`,接口都放在 `/api/` 下(页面里调用时同样要带 `content-type: application/json`),
    删掉模板里返回 HTML 的 `/` 路由,在 `createServer` 的最后、`404` 之前加上返回页面的代码:
 
@@ -78,13 +79,22 @@ npm install && npm run build
 
    /** Vite 打包出的页面:编译后 server.js 在 dist/,页面在 dist/public/ */
    const PUBLIC_DIR = fileURLToPath(new URL("./public/", import.meta.url));
+   const ASSETS_DIR = join(PUBLIC_DIR, "assets") + sep;
+   /** Vite 打包产物的文件名带内容哈希,如 index-BtVYyJRG.js */
+   const HASHED = /-[\w-]{8}\.\w+$/;
    const TYPES: Record<string, string> = {
-     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
-     ".json": "application/json", ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg",
-     ".gif": "image/gif", ".webp": "image/webp", ".ico": "image/x-icon", ".woff2": "font/woff2", ".woff": "font/woff",
+     ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".mjs": "text/javascript; charset=utf-8",
+     ".css": "text/css; charset=utf-8", ".json": "application/json", ".map": "application/json",
+     ".txt": "text/plain; charset=utf-8", ".webmanifest": "application/manifest+json", ".wasm": "application/wasm",
+     ".svg": "image/svg+xml", ".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif",
+     ".webp": "image/webp", ".avif": "image/avif", ".ico": "image/x-icon",
+     ".woff2": "font/woff2", ".woff": "font/woff", ".ttf": "font/ttf", ".otf": "font/otf",
    };
 
-   /** 返回页面文件;没有扩展名的路径(前端路由,如 /orders/3)都返回 index.html。找不到时返回 false */
+   /**
+    * 返回页面文件。找不到文件时,前端路由(没有扩展名的路径,或浏览器直接打开的页面,如 /orders/3、/users/zhang.san)
+    * 都返回 index.html;其他找不到的返回 false
+    */
    async function servePage(req: IncomingMessage, pathname: string, res: ServerResponse): Promise<boolean> {
      let file: string;
      try {
@@ -93,20 +103,23 @@ npm install && npm run build
        return false;
      }
      if (!file.startsWith(PUBLIC_DIR) && file + sep !== PUBLIC_DIR) return false;
-     if (!extname(file)) file = join(PUBLIC_DIR, "index.html");
-     try {
-       const body = await readFile(file);
-       res.writeHead(200, {
-         "content-type": TYPES[extname(file)] ?? "application/octet-stream",
-         "x-content-type-options": "nosniff",
-         // assets/ 里的文件名带内容哈希,可以长期缓存;index.html 每次都要取新的,发布后同事才能看到新版本
-         "cache-control": file.includes(`${sep}assets${sep}`) ? "public, max-age=31536000, immutable" : "no-cache",
-       });
-       res.end(req.method === "HEAD" ? undefined : body);
-       return true;
-     } catch {
-       return false;
+     let body = await readFile(file).catch(() => undefined);
+     if (!body) {
+       const isPage = !extname(file) || (req.headers.accept ?? "").includes("text/html");
+       if (!isPage || file.startsWith(ASSETS_DIR)) return false;
+       file = join(PUBLIC_DIR, "index.html");
+       body = await readFile(file).catch(() => undefined);
+       if (!body) return false;
      }
+     res.writeHead(200, {
+       "content-type": TYPES[extname(file)] ?? "application/octet-stream",
+       "x-content-type-options": "nosniff",
+       // 带哈希的打包产物内容变了文件名就变,可以长期缓存;
+       // 其他文件(index.html、web/public/ 里原样复制的文件)每次都要取新的,发布后同事才能看到新版本
+       "cache-control": file.startsWith(ASSETS_DIR) && HASHED.test(file) ? "public, max-age=31536000, immutable" : "no-cache",
+     });
+     res.end(req.method === "HEAD" ? undefined : body);
+     return true;
    }
    ```
 

@@ -6,7 +6,8 @@ WORKDIR /app
 COPY package.json ./
 RUN npm install
 COPY . .
-RUN if [ "$(npm pkg get scripts.build)" = "{}" ]; then npx tsc; else npm run build; fi
+RUN if [ "$(npm pkg get scripts.build)" = "{}" ]; then npx tsc; else npm run build; fi \
+ && if [ ! -f dist/server.js ]; then echo "构建完成但没有生成 dist/server.js:package.json 的 build 脚本要用 tsc 把 src/server.ts 编译到 dist/(模板里是 \"build\": \"tsc\",带前端时是 \"vite build && tsc\")"; exit 1; fi
 
 # 第二步:只带运行需要的东西
 FROM node:22-alpine

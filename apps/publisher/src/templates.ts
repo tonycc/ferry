@@ -58,8 +58,9 @@ export class TemplateLibrary {
   async retiredDockerfiles(name: string): Promise<string[]> {
     if (!(await this.names()).includes(name)) return [];
     const dir = join(this.dir, name, ".retired-dockerfiles");
-    const files = await readdir(dir).catch(() => [] as string[]);
-    return Promise.all(files.sort().map((file) => readFile(join(dir, file), "utf8")));
+    const entries = await readdir(dir, { withFileTypes: true }).catch(() => []);
+    const files = entries.filter((e) => e.isFile()).map((e) => e.name).sort();
+    return Promise.all(files.map((file) => readFile(join(dir, file), "utf8")));
   }
 
   /** 模板的全部文件;没有这个模板时返回 undefined */
