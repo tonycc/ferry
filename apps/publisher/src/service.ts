@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { manifestSchema, parseManifest, type Manifest } from "@ferry/manifest";
-import type { Adapters } from "./adapters/types";
+import type { Adapters, Directory } from "./adapters/types";
 import { canAccess } from "./authz/decide";
 import { UserError } from "./errors";
 import type { User, WebUser } from "./identity";
@@ -740,9 +740,14 @@ export class PublisherService {
    * 只给控制台用,不显示可见范围和状态:那些只有负责人和上级能看
    */
   async listAccessibleApps(user: User): Promise<AccessibleAppView[]> {
-    const { directory } = this.adapters;
+    // 一次请求里同一个负责人、部门的查询只做一次:应用多了以后逐个查组织架构会很慢
+    const directory = memoDirectory(this.adapters.directory);
     const viewer = { id: user.id, departments: user.departments };
-    const apps = await filterAsync(await this.store.listApps(), async (app) => !!app.liveVersion && (await this.canView(app, viewer)));
+    const apps = await filterAsync(
+      await this.store.listApps(),
+      // 和 canView 相同的规则,只是用带缓存的组织架构
+      async (app) => !!app.liveVersion && !app.disabled && !app.unpublishedAt && (await canAccess(app, viewer, directory)),
+    );
     return Promise.all(
       apps.map(async (app) => ({
         name: app.name,
@@ -1799,6 +1804,30 @@ function firstLiveNextAction(view: ConfirmationView, current?: AppVisibility): s
 const VISIBILITY_TEXT: Record<AppVisibility, string> = { self: "仅自己", department: "本部门", company: "全公司", custom: "指定范围" };
 export const MAX_AUDIENCE_DEPARTMENTS = 100;
 export const MAX_AUDIENCE_USERS = 500;
+
+/** 给一次请求用的组织架构:只读的查询按参数缓存结果(存的是 Promise,并发的同一查询也只做一次) */
+function memoDirectory(directory: Directory): Directory {
+  const caches = new Map<string, Map<string, Promise<unknown>>>();
+  const memo =
+    <A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) =>
+    (...args: A): Promise<R> => {
+      let cache = caches.get(name);
+      if (!cache) caches.set(name, (cache = new Map()));
+      const key = args.join("\0");
+      let hit = cache.get(key) as Promise<R> | undefined;
+      if (!hit) cache.set(key, (hit = fn(...args)));
+      return hit;
+    };
+  // 组织架构多半是类的实例,方法在原型上:用它做原型,没缓存的方法照常可用
+  return Object.assign(Object.create(directory) as Directory, {
+    departmentsOf: memo("departmentsOf", (id: string) => directory.departmentsOf(id)),
+    ancestorsOf: memo("ancestorsOf", (id: string) => directory.ancestorsOf(id)),
+    isManagerOf: memo("isManagerOf", (m: string, u: string) => directory.isManagerOf(m, u)),
+    isWithin: memo("isWithin", (d: string, a: string) => directory.isWithin(d, a)),
+    nameOf: memo("nameOf", (id: string) => directory.nameOf(id)),
+    departmentNameOf: memo("departmentNameOf", (id: string) => directory.departmentNameOf(id)),
+  });
+}
 
 async function filterAsync<T>(items: T[], keep: (item: T) => Promise<boolean>): Promise<T[]> {
   const flags = await Promise.all(items.map(keep));

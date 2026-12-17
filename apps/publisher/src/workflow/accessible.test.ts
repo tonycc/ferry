@@ -20,28 +20,36 @@ const bob = { id: "local:bob", departments: ["finance"], isAdmin: false };
 const carol = { id: "local:carol", departments: ["sales"], isAdmin: false };
 const erin = { id: "local:erin", departments: ["sales"], isAdmin: false };
 const admin = { id: "local:admin", departments: ["root"], isAdmin: true };
+/** 应付组的负责人 */
+const lead = { id: "local:lead", departments: ["finance-ap"], isAdmin: false };
 
 let storeCase: StoreCase;
 
-function setup() {
-  const store = storeCase.create();
-  const secretBox = SecretBox.random();
-  const adapters = createFakeAdapters();
-  adapters.directory.replace({
+/** 组织架构;carolActive 为 false 时 Carol 离职(保留部门) */
+function org(carolActive = true) {
+  return {
     departments: [
       { id: "root", parentId: null, name: "公司" },
       { id: "finance", parentId: "root", name: "财务部" },
-      { id: "finance-ap", parentId: "finance", name: "应付组" },
+      { id: "finance-ap", parentId: "finance", name: "应付组", managerIds: [lead.id] },
       { id: "sales", parentId: "root", name: "销售部" },
     ],
     users: [
       { id: dave.id, name: "Dave", active: true, departmentIds: ["finance-ap"] },
       { id: bob.id, name: "Bob", active: true, departmentIds: ["finance"] },
-      { id: carol.id, name: "Carol", active: true, departmentIds: ["sales"] },
+      { id: carol.id, name: "Carol", active: carolActive, departmentIds: ["sales"] },
       { id: erin.id, name: "Erin", active: true, departmentIds: ["sales"] },
+      { id: lead.id, name: "Lead", active: true, departmentIds: ["finance-ap"] },
       { id: admin.id, name: "Admin", active: true, departmentIds: ["root"], isAdmin: true },
     ],
-  });
+  };
+}
+
+function setup() {
+  const store = storeCase.create();
+  const secretBox = SecretBox.random();
+  const adapters = createFakeAdapters();
+  adapters.directory.replace(org());
   const service = new PublisherService(store, new Engine(store, adapters, { maxFixAttempts: 1, secretBox }), adapters, {
     appsDomain: "apps.test",
     maxAppsPerUser: 10,
@@ -109,6 +117,26 @@ describe.each(storeCases("ferry_test_accessible"))("存储:$name", (c) => {
       expect(own).toEqual({ name: "mine-only", url: "https://mine-only.apps.test", ownerName: "Dave", ownerDepartments: ["应付组"], isOwner: true });
       const [shared] = await service.listAccessibleApps(erin);
       expect(shared).toEqual({ name: "pick-erin", url: "https://pick-erin.apps.test", ownerName: "Carol", ownerDepartments: ["销售部"], isOwner: false });
+    });
+
+    it("部门负责人能打开下级“仅自己”可见的应用,和网关一致;平台管理员不因为是管理员就列出别人的应用", async () => {
+      const { service, publish, names } = setup();
+      await publish(dave, "mine-only");
+      await publish(bob, "bob-only"); // Bob 在财务部,不是 Lead 的下级
+      expect(await names(lead)).toEqual(["mine-only"]);
+      expect(await names(admin)).toEqual([]);
+      const [app] = await service.listAccessibleApps(lead);
+      expect(app).toMatchObject({ ownerName: "Dave", isOwner: false });
+    });
+
+    it("负责人离职后应用照常列出,姓名和部门按他最后所属的部门显示", async () => {
+      const { service, adapters, publish } = setup();
+      await publish(carol, "everyone");
+      await service.setVisibility(carol, "everyone", "company");
+      adapters.directory.replace(org(false));
+      expect(await service.listAccessibleApps(erin)).toEqual([
+        { name: "everyone", url: "https://everyone.apps.test", ownerName: "Carol", ownerDepartments: ["销售部"], isOwner: false },
+      ]);
     });
 
     it("接口只走网页登录入口", async () => {

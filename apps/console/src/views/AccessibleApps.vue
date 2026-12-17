@@ -68,10 +68,11 @@ onMounted(() => void load());
       </div>
 
       <div v-if="pagedItems.length > 0" class="app-grid">
-        <a v-for="row in pagedItems" :key="row.name" class="app-card" :href="row.url" target="_blank" rel="noopener">
+        <!-- 卡片本身不是链接:链接铺满卡片(::after),复制按钮叠在上面,链接里不嵌按钮 -->
+        <div v-for="row in pagedItems" :key="row.name" class="app-card">
           <AppAvatar :name="row.name" :size="38" />
           <div class="app-card-body">
-            <span class="app-card-name">{{ row.name }}<el-icon class="open-icon"><TopRight /></el-icon></span>
+            <a class="app-card-name" :href="row.url" target="_blank" rel="noopener">{{ row.name }}<el-icon class="open-icon"><TopRight /></el-icon></a>
             <span class="app-card-owner">
               {{ row.isOwner ? "我" : row.ownerName }}<template v-if="row.ownerDepartments.length"> · {{ row.ownerDepartments.join("、") }}</template>
             </span>
@@ -81,11 +82,11 @@ onMounted(() => void load());
             class="copy-icon-btn"
             title="复制访问地址"
             aria-label="复制访问地址"
-            @click.prevent.stop="copyText(row.url, '已复制应用访问地址')"
+            @click="copyText(row.url, '已复制应用访问地址')"
           >
             <el-icon><CopyDocument /></el-icon>
           </button>
-        </a>
+        </div>
       </div>
       <div v-else-if="!loading" class="empty">
         <template v-if="filtering">
@@ -114,6 +115,7 @@ onMounted(() => void load());
   gap: 12px;
 }
 .app-card {
+  position: relative;
   display: flex;
   align-items: center;
   gap: 12px;
@@ -121,17 +123,14 @@ onMounted(() => void load());
   border: 1px solid var(--color-border);
   border-radius: 14px;
   background: #fff;
-  color: inherit;
-  text-decoration: none;
   transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .app-card:hover {
   transform: translateY(-2px);
   border-color: var(--color-brand-border);
   box-shadow: var(--shadow-card-hover);
-  text-decoration: none;
 }
-.app-card:focus-visible { outline: 2px solid var(--color-brand); outline-offset: 2px; }
+.app-card:focus-within { border-color: var(--color-brand-border); }
 .app-card-body {
   display: flex;
   flex: 1;
@@ -146,7 +145,14 @@ onMounted(() => void load());
   color: var(--color-text-heading);
   font-size: 14px;
   font-weight: 600;
+  text-decoration: none;
 }
+.app-card-name:hover { text-decoration: none; }
+/* 整张卡片都能点开应用 */
+.app-card-name::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.app-card-name:focus-visible { outline: none; }
+.app-card-name:focus-visible::after { outline: 2px solid var(--color-brand); outline-offset: 2px; border-radius: 14px; }
+.app-card .copy-icon-btn { position: relative; z-index: 1; }
 .open-icon { color: var(--color-text-muted); font-size: 12px; opacity: 0; transition: opacity 0.15s; }
 .app-card:hover .open-icon { opacity: 1; }
 .app-card-owner {
