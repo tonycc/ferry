@@ -148,6 +148,17 @@ export interface MyAppView extends AppView {
   viewerRole: "owner" | "manager" | "admin";
 }
 
+/** 控制台“可用应用”里的一项:当前用户能打开的在线应用(按可见范围判断,和登录网关一致) */
+export interface AccessibleAppView {
+  name: string;
+  url: string;
+  /** 负责人姓名;已不在组织架构里时为负责人 ID */
+  ownerName: string;
+  /** 负责人当前所属部门的名称 */
+  ownerDepartments: string[];
+  isOwner: boolean;
+}
+
 /** 指定范围的名单,带上名称(控制台显示用);已不在组织架构里的部门、人员显示 ID */
 export interface AudienceView {
   departments: { id: string; name: string; includeSub: boolean }[];
@@ -722,6 +733,27 @@ export class PublisherService {
       ? await filterAsync(await this.store.listApps(), async (app) => app.ownerId === user.id || (await directory.isManagerOf(user.id, app.ownerId)))
       : await this.store.listAppsByOwner(user.id);
     return Promise.all(apps.map((app) => this.toMyAppView(user, app)));
+  }
+
+  /**
+   * 当前用户能打开的应用:在线(上线过、没停用、没下线),且按可见范围能访问,和登录网关放行的规则相同。
+   * 只给控制台用,不显示可见范围和状态:那些只有负责人和上级能看
+   */
+  async listAccessibleApps(user: User): Promise<AccessibleAppView[]> {
+    const { directory } = this.adapters;
+    const viewer = { id: user.id, departments: user.departments };
+    const apps = await filterAsync(await this.store.listApps(), async (app) => !!app.liveVersion && (await this.canView(app, viewer)));
+    return Promise.all(
+      apps.map(async (app) => ({
+        name: app.name,
+        url: this.appUrl(app.host),
+        ownerName: (await directory.nameOf(app.ownerId)) ?? app.ownerId,
+        ownerDepartments: (
+          await Promise.all((await directory.departmentsOf(app.ownerId)).map((id) => directory.departmentNameOf(id)))
+        ).filter((n): n is string => !!n),
+        isOwner: app.ownerId === user.id,
+      })),
+    );
   }
 
   /**

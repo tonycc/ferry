@@ -81,6 +81,15 @@ export interface MyAppView extends AppView {
   viewerRole: "owner" | "manager" | "admin";
 }
 
+/** “可用应用”里的一项:按可见范围能打开的在线应用 */
+export interface AccessibleApp {
+  name: string;
+  url: string;
+  ownerName: string;
+  ownerDepartments: string[];
+  isOwner: boolean;
+}
+
 export interface ReleaseSummary {
   releaseId: string;
   kind: "publish" | "rollback";
