@@ -29,6 +29,7 @@ import { PostgresAuthStore } from "./db/postgres-auth-store";
 import { LogNotifier } from "./adapters/log-notifier";
 import { NotificationCenter } from "./notify/center";
 import { DingTalkNotifier } from "./notify/dingtalk";
+import { AppNotifier } from "./notify/app-notify";
 import { MemoryNotificationStore, type NotificationStore } from "./notify/store";
 import { PostgresNotificationStore } from "./db/postgres-notification-store";
 import { consoleUrlOf, PublisherService } from "./service";
@@ -286,6 +287,16 @@ await dingtalkSettings.init();
       dingtalkIdOf: (id) => directory.dingtalkIdOf(id), consoleUrl: ferryUrl }),
   );
 }
+// 应用发钉钉通知(任务 3.17):应用后端带发布时注入的令牌调用 /__ferry/notify,以 Ferry 的钉钉应用发出
+const appNotifier = new AppNotifier({
+  store: notificationStore,
+  settings: () => notifications.appNotifySettings(),
+  messenger: () => dingtalkSettings.messenger(),
+  directory,
+  canView: (app, viewer) => service.canView(app, viewer),
+  tokenMatches: secretBox ? (app, token) => secretBox.appTokenMatches(app, token) : undefined,
+  appUrl: (app) => `${instance.appsUrlScheme}://${app.host}`,
+});
 if (instance.initialized) {
   const settings = dingtalkSettings;
   dingtalk.delayFirstRun(settings.syncMinutes() * 60_000, 120_000);
@@ -365,6 +376,7 @@ const server = buildServer(service, identity, {
   updates,
   analytics: new AnalyticsService(store, directory),
   notifications,
+  appNotifier,
   version: runtimeVersion.version,
   maxArchiveBytes: config.MAX_ARCHIVE_MB * 1024 * 1024,
   gateway,

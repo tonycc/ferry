@@ -1,4 +1,5 @@
 import type { NotificationCenter } from "../notify/center";
+import type { AppNotifier } from "../notify/app-notify";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { visibilitySchema } from "@ferry/manifest";
@@ -54,7 +55,11 @@ const auditQuery = z.object({
 });
 const notificationsQuery = z.object({ before: z.coerce.number().int().positive().optional() });
 const idParam = z.object({ id: z.coerce.number().int().positive() });
-const notificationSettingsBody = z.object({ pushKinds: z.array(z.string().max(40)).max(50) });
+const notificationSettingsBody = z.object({
+  pushKinds: z.array(z.string().max(40)).max(50).optional(),
+  /** 应用发钉钉通知(任务 3.17) */
+  appNotify: z.object({ enabled: z.boolean(), dailyLimit: z.number().int() }).optional(),
+});
 const logsQuery = z.object({ lines: z.coerce.number().int().min(1).max(1000).optional() });
 
 export interface ServerOptions {
@@ -81,6 +86,8 @@ export interface ServerOptions {
   version?: string;
   /** 控制台的站内通知(任务 3.12);不传时没有 */
   notifications?: NotificationCenter;
+  /** 应用发钉钉通知(任务 3.17);不传时 /__ferry/notify 返回 503 */
+  appNotifier?: AppNotifier;
 }
 
 export function buildServer(
@@ -196,6 +203,7 @@ export function buildServer(
       const dingtalk = options.auth?.dingtalkSettings;
       return {
         pushKinds: [...center.pushKinds()],
+        appNotify: center.appNotifySettings(),
         /** 钉钉推送现在能不能发出去:配了凭据、填了 AgentId */
         dingtalkReady: !!dingtalk?.messenger(),
       };
@@ -207,7 +215,9 @@ export function buildServer(
     });
     app.post("/api/admin/notification-settings", async (req) => {
       const user = await identity(req, "console");
-      await center.setPushKinds(user, notificationSettingsBody.parse(req.body).pushKinds);
+      const body = notificationSettingsBody.parse(req.body);
+      if (body.pushKinds) await center.setPushKinds(user, body.pushKinds);
+      if (body.appNotify) await center.setAppNotify(user, body.appNotify);
       return settingsView();
     });
     app.post("/api/notifications/:id/resolve", async (req) => {
@@ -366,7 +376,7 @@ export function buildServer(
       },
     });
     // 应用页面里调用的接口:查这个应用能用的同事、查负责人(任务 3.16)
-    registerAppApi(app, { service, gateway });
+    registerAppApi(app, { service, gateway, notifier: options.appNotifier });
   }
 
   // ---- 给 agent 用的 MCP 入口(无状态:每个请求一个实例) ----

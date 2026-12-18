@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Directory } from "../adapters/types";
+import { AppNotifier, AppNotifyError } from "../notify/app-notify";
 import type { PublisherService } from "../service";
 import { type Gateway, NO_ACCESS } from "./gateway";
 
@@ -12,7 +13,7 @@ import { type Gateway, NO_ACCESS } from "./gateway";
  * 别的网页读不到结果:不返回任何 CORS 头;浏览器带了 Sec-Fetch-Site 而不是同源时直接拒绝
  * (http 的应用地址上浏览器不带这个请求头,这时只靠不返回 CORS 头)。
  */
-export const APP_API_PATHS = ["/__ferry/users", "/__ferry/app"] as const;
+export const APP_API_PATHS = ["/__ferry/users", "/__ferry/app", "/__ferry/notify"] as const;
 
 /** 每页最多条数,按 ID 查询一次最多的个数 */
 export const MAX_PAGE_SIZE = 50;
@@ -30,8 +31,8 @@ export interface UnavailableUser {
   unavailable: true;
 }
 
-export function registerAppApi(app: FastifyInstance, deps: { service: PublisherService; gateway: Gateway }): void {
-  const { service, gateway } = deps;
+export function registerAppApi(app: FastifyInstance, deps: { service: PublisherService; gateway: Gateway; notifier?: AppNotifier }): void {
+  const { service, gateway, notifier } = deps;
   const directory = gateway.directory;
 
   /** 认出访问者和应用;不通过时已经回复,返回 undefined */
@@ -116,6 +117,35 @@ export function registerAppApi(app: FastifyInstance, deps: { service: PublisherS
       name: target.name,
       owner: { id: target.ownerId, name: (await directory.nameOf(target.ownerId)) ?? target.ownerId },
     };
+  });
+
+  /**
+   * 应用后端发钉钉通知(任务 3.17,docs/app-notify.md)。和上面两个接口不同:不认访问者的 cookie,
+   * 认 Ferry 发布时注入的应用令牌(FERRY_APP_TOKEN),只能在发出令牌的应用的域名下用;浏览器发来的请求一律拒绝
+   */
+  app.post("/__ferry/notify", async (req, reply) => {
+    reply.header("cache-control", "no-store").header("x-content-type-options", "nosniff");
+    if (req.headers.origin !== undefined || req.headers["sec-fetch-site"] !== undefined) {
+      return reply.status(403).send({ error: "browser_not_allowed", message: "只能在应用后端调用,不能在页面里调用" });
+    }
+    if (!notifier) return reply.status(503).send({ error: "dingtalk_unavailable", message: "这个 Ferry 没有开启应用发通知" });
+    const host = (single(req.headers.host) ?? "").toLowerCase().replace(/:\d+$/, "");
+    const target = host ? await service.gatewayApp(host) : undefined;
+    if (!target || target.unpublishedAt) return reply.status(404).send({ error: "not_found", message: "这个应用不存在或已下线" });
+    const auth = single(req.headers.authorization);
+    const token = auth?.startsWith("Bearer ") ? auth.slice("Bearer ".length).trim() : undefined;
+    if (!notifier.authenticate(target, token)) {
+      return reply.status(401).send({ error: "unauthenticated", message: "令牌不对:从环境变量 FERRY_APP_TOKEN 读取,放在 Authorization: Bearer 后面" });
+    }
+    if (target.disabled !== undefined) return reply.status(403).send({ error: "forbidden", message: "这个应用已被管理员停用" });
+    const input = AppNotifier.parse(req.body);
+    if (typeof input === "string") return reply.status(400).send({ error: "invalid_input", message: input });
+    try {
+      return await notifier.send(target, input);
+    } catch (err) {
+      if (err instanceof AppNotifyError) return reply.status(err.status).send({ error: err.code, message: err.message });
+      throw err;
+    }
   });
 }
 

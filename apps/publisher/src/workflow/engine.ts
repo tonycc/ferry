@@ -160,7 +160,7 @@ export class Engine {
       // 每次都确认数据库存在、已启动:下线后重新发布时,应用是新建的(环境变量为空),数据库是停着的。
       // createDatabase 会复用同名数据库。先写环境变量再记下数据库 ID:反过来的话,两步之间进程重启,
       // 恢复后连接串可能注入不进去。连接串和密钥只进应用环境变量,不写进发布单,也不返回给 agent
-      const env: Record<string, string> = { ...(await this.secretEnv(app)), PORT: String(manifest.port) };
+      const env: Record<string, string> = { ...(await this.secretEnv(app)), ...this.ferryEnv(app), PORT: String(manifest.port) };
       let databaseId: string | undefined;
       if (manifest.database === "postgres") {
         const db = await platform.createDatabase({ projectId, name: app.name });
@@ -193,7 +193,7 @@ export class Engine {
       const app = await this.app(release);
       // 回滚不经过 PROVISIONING,在部署前写入控制台上现在的密钥(DATABASE_URL、PORT 保持原样)
       if (release.kind === "rollback") {
-        await this.adapters.platform.setEnv(this.appId(app), await this.secretEnv(app), RESERVED_ENV_NAMES);
+        await this.adapters.platform.setEnv(this.appId(app), { ...(await this.secretEnv(app)), ...this.ferryEnv(app) }, RESERVED_ENV_NAMES);
       }
       const archive = await this.managedArchive(
         await this.archive(release.appName, release.version),
@@ -248,6 +248,20 @@ export class Engine {
   };
 
   /** 控制台上配置的密钥,解密成环境变量。解密失败时抛出的错误不含密钥的值 */
+  /**
+   * 应用调用 Ferry 用的环境变量(任务 3.17):发钉钉通知的地址和应用令牌。地址是应用自己的域名,
+   * 应用在自己的网络里连不到 Ferry 的内部地址,应用域名下的 /__ferry/ 由 Traefik 直接转给 Ferry。
+   * 没有 SECRETS_KEY 时不注入,应用读不到就不发通知
+   */
+  private ferryEnv(app: AppRecord): Record<string, string> {
+    const box = this.config.secretBox;
+    if (!box) return {};
+    return {
+      FERRY_NOTIFY_URL: `${this.config.appsUrlScheme ?? "https"}://${app.host}/__ferry/notify`,
+      FERRY_APP_TOKEN: box.appToken(app),
+    };
+  }
+
   private async secretEnv(app: AppRecord): Promise<Record<string, string>> {
     const env: Record<string, string> = {};
     for (const secret of await this.store.listSecrets(app.name)) {

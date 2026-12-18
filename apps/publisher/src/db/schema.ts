@@ -410,7 +410,26 @@ export const notificationSettings = pgTable(
     id: integer("id").primaryKey().default(1),
     /** 推送到钉钉的通知类型;为空时用默认的 */
     pushKinds: jsonb("push_kinds").$type<string[]>(),
+    /** 平台管理员关掉了应用发钉钉通知(任务 3.17) */
+    appNotifyOff: boolean("app_notify_off").notNull().default(false),
+    /** 每个应用 24 小时内最多发给多少人次;为空时用默认的 */
+    appDailyLimit: integer("app_daily_limit"),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
   },
   (t) => [check("notification_settings_single_row", sql`${t.id} = 1`)],
+);
+
+/** 应用发钉钉通知的记录(任务 3.17):只记人数,不存正文和收件人。限额按它算 */
+export const appNotifyLog = pgTable(
+  "app_notify_log",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    appName: text("app_name").notNull(),
+    /** 请求里的收件人数 */
+    requested: integer("requested").notNull(),
+    /** 实际发出的人数 */
+    sent: integer("sent").notNull(),
+  },
+  (t) => [index("app_notify_log_app_at_idx").on(t.appName, t.at)],
 );

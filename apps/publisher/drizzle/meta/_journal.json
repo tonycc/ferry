@@ -218,6 +218,13 @@
       "when": 1797568773635,
       "tag": "0030_notification_settings",
       "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797570642349,
+      "tag": "0031_app_notify",
+      "breakpoints": true
     }
   ]
 }

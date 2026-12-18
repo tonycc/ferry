@@ -313,7 +313,7 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
         app.inject({ method: "POST", url, headers: { "x-test-user": user }, payload: body as object });
       expect((await postJson("alice", "/api/admin/notification-settings", { pushKinds: [] })).statusCode).toBe(403);
       const saved = (await postJson("admin", "/api/admin/notification-settings", { pushKinds: ["alert"] })).json();
-      expect(saved).toEqual({ pushKinds: ["alert"], dingtalkReady: false });
+      expect(saved).toEqual({ pushKinds: ["alert"], appNotify: { enabled: true, dailyLimit: 500 }, dingtalkReady: false });
       expect((await get("admin", "/api/admin/notification-settings")).json().pushKinds).toEqual(["alert"]);
       expect(new Set(channels)).toEqual(new Set(["console"]));
     });

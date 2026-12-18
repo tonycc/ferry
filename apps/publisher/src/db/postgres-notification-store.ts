@@ -1,6 +1,6 @@
-import { and, desc, eq, isNull, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, eq, gte, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { AlertNotice, Notice, NoticeKind, NotificationQuery, NotificationRecord, NotificationSettingsRecord, NotificationStore } from "../notify/store";
+import type { AppNotifyLogEntry, AlertNotice, Notice, NoticeKind, NotificationQuery, NotificationRecord, NotificationSettingsRecord, NotificationStore } from "../notify/store";
 import * as schema from "./schema";
 
 const t = schema.notifications;
@@ -113,18 +113,43 @@ export class PostgresNotificationStore implements NotificationStore {
   async getSettings(): Promise<NotificationSettingsRecord | undefined> {
     const [row] = await this.db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.id, 1));
     if (!row) return undefined;
-    return { ...(row.pushKinds ? { pushKinds: row.pushKinds } : {}), updatedAt: row.updatedAt };
+    return {
+      ...(row.pushKinds ? { pushKinds: row.pushKinds } : {}),
+      ...(row.appNotifyOff ? { appNotifyOff: true } : {}),
+      ...(row.appDailyLimit !== null ? { appDailyLimit: row.appDailyLimit } : {}),
+      updatedAt: row.updatedAt,
+    };
   }
 
   async saveSettings(record: NotificationSettingsRecord) {
-    const values = { pushKinds: record.pushKinds ?? null, updatedAt: record.updatedAt };
+    const values = {
+      pushKinds: record.pushKinds ?? null,
+      appNotifyOff: record.appNotifyOff ?? false,
+      appDailyLimit: record.appDailyLimit ?? null,
+      updatedAt: record.updatedAt,
+    };
     await this.db
       .insert(schema.notificationSettings)
       .values({ id: 1, ...values })
       .onConflictDoUpdate({ target: schema.notificationSettings.id, set: values });
   }
 
+  async addAppNotifyLog(entry: AppNotifyLogEntry) {
+    await this.db.insert(schema.appNotifyLog).values(entry);
+  }
+
+  async appNotifySent(appName: string, since: Date) {
+    const l = schema.appNotifyLog;
+    const [row] = await this.db
+      .select({ n: sql<number>`coalesce(sum(${l.sent}), 0)::int` })
+      .from(l)
+      .where(and(eq(l.appName, appName), gte(l.at, since)));
+    return row?.n ?? 0;
+  }
+
   async prune(before: Date) {
+    // 应用发通知的记录到期就删(不算进返回的条数)
+    await this.db.delete(schema.appNotifyLog).where(lt(schema.appNotifyLog.at, before));
     const rows = await this.db
       .delete(t)
       .where(or(and(isNull(t.recipientId), lt(t.resolvedAt, before)), lt(t.readAt, before)))

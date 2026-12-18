@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { RESERVED_ENV_NAMES as RESERVED, secretNameProblem } from "@ferry/manifest/secrets";
 import { UserError } from "./errors";
 
@@ -39,6 +39,9 @@ export function validateSecretValue(value: string): void {
 
 const VERSION = "v1";
 
+/** 应用令牌的前缀:看到就知道是 Ferry 给应用的令牌 */
+export const APP_TOKEN_PREFIX = "ferry_app_";
+
 /**
  * 用 AES-256-GCM 加密密钥的值。应用名和密钥名作为附加认证数据:
  * 数据库里的密文挪到别的应用或别的名称下会解密失败,不会被注入到别的应用。
@@ -62,6 +65,22 @@ export class SecretBox {
     cipher.setAAD(aad(appName, name));
     const data = Buffer.concat([cipher.update(value, "utf8"), cipher.final()]);
     return [VERSION, iv, cipher.getAuthTag(), data].map((p) => (typeof p === "string" ? p : p.toString("base64url"))).join(".");
+  }
+
+  /**
+   * 应用调用 Ferry 用的令牌(任务 3.17,发钉钉通知):对应用名和创建时间算 HMAC,不存数据库。
+   * 每次发布、回滚算出来都一样;应用删除后同名重建,创建时间不同,旧令牌不能用
+   */
+  appToken(app: { name: string; createdAt: Date }): string {
+    const mac = createHmac("sha256", this.key).update(`ferry-app-token\0${app.name}\0${app.createdAt.toISOString()}`).digest("base64url");
+    return `${APP_TOKEN_PREFIX}${mac}`;
+  }
+
+  /** 令牌是不是这个应用的 */
+  appTokenMatches(app: { name: string; createdAt: Date }, token: string): boolean {
+    const expected = Buffer.from(this.appToken(app));
+    const given = Buffer.from(token);
+    return given.length === expected.length && timingSafeEqual(given, expected);
   }
 
   /** 解密失败时抛出的错误不含密文和原文 */

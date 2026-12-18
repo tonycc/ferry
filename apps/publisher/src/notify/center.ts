@@ -1,6 +1,7 @@
 import type { Notifier } from "../adapters/types";
 import type { AuditLog } from "../audit/log";
 import { UserError } from "../errors";
+import { DEFAULT_APP_DAILY_LIMIT, MAX_APP_DAILY_LIMIT } from "./app-notify";
 import { DEFAULT_PUSH_KINDS, NOTICE_KINDS, type AlertNotice, type Notice, type NoticeKind, type NotificationRecord, type NotificationSettingsRecord, type NotificationStore } from "./store";
 
 /** 已读的通知和已处理的告警保留多久 */
@@ -86,6 +87,28 @@ export class NotificationCenter implements Notifier {
       added: next.filter((k) => !current.includes(k)),
       removed: current.filter((k) => !next.includes(k)),
     });
+  }
+
+  /** 应用发钉钉通知(任务 3.17):是否允许、每个应用 24 小时内最多发给多少人次 */
+  appNotifySettings(): { enabled: boolean; dailyLimit: number } {
+    return {
+      enabled: !this.settingsRecord?.appNotifyOff,
+      dailyLimit: this.settingsRecord?.appDailyLimit ?? DEFAULT_APP_DAILY_LIMIT,
+    };
+  }
+
+  /** 平台管理员修改应用发钉钉通知的设置。记审计日志 */
+  async setAppNotify(viewer: NotificationViewer, next: { enabled: boolean; dailyLimit: number }): Promise<void> {
+    if (!viewer.isAdmin) throw new UserError("forbidden", "只有平台管理员可以修改消息通知设置");
+    if (!Number.isInteger(next.dailyLimit) || next.dailyLimit < 1 || next.dailyLimit > MAX_APP_DAILY_LIMIT) {
+      throw new UserError("invalid_input", `每天上限要是 1 到 ${MAX_APP_DAILY_LIMIT} 的整数`);
+    }
+    const current = this.appNotifySettings();
+    if (current.enabled === next.enabled && current.dailyLimit === next.dailyLimit) return;
+    const record = { ...this.settingsRecord, appNotifyOff: !next.enabled, appDailyLimit: next.dailyLimit, updatedAt: this.now() };
+    await this.store.saveSettings(record);
+    this.settingsRecord = record;
+    await this.options.audit?.record(viewer.id, "notification.config", undefined, { appNotify: next, before: current });
   }
 
   /** 还没发完的外部发送(钉钉等) */
