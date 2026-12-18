@@ -127,6 +127,7 @@ const notifications = new NotificationCenter(notificationStore, config.NOTIFY_VI
   audit,
   nameOf: (id) => directory.nameOf(id),
 });
+await notifications.init();
 const adapters: Adapters = {
   ...createFakeAdapters(),
   archives: new FsArchiveStore(config.ARCHIVE_DIR),
@@ -281,7 +282,7 @@ await dingtalkSettings.init();
   notifications.addSender(
     new DingTalkNotifier({
       messenger: () => settings.messenger(),
-      pushKinds: () => settings.pushKinds(),
+      pushKinds: () => notifications.pushKinds(),
       dingtalkIdOf: (id) => directory.dingtalkIdOf(id), consoleUrl: ferryUrl }),
   );
 }

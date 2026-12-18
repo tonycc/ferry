@@ -354,8 +354,6 @@ export const dingtalkSettings = pgTable(
     syncMinutes: integer("sync_minutes").notNull().default(60),
     /** 发工作通知用的应用 AgentId;没填时不推送 */
     agentId: text("agent_id"),
-    /** 推送到钉钉的通知类型;为空时用默认的 */
-    pushKinds: jsonb("push_kinds").$type<string[]>(),
     previewedVersion: integer("previewed_version"),
     previewedAt: timestamp("previewed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
@@ -403,4 +401,16 @@ export const notificationReads = pgTable(
     readAt: timestamp("read_at", { withTimezone: true }).notNull(),
   },
   (t) => [primaryKey({ columns: [t.notificationId, t.userId] })],
+);
+
+/** “消息通知”页的设置:单行表 */
+export const notificationSettings = pgTable(
+  "notification_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    /** 推送到钉钉的通知类型;为空时用默认的 */
+    pushKinds: jsonb("push_kinds").$type<string[]>(),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("notification_settings_single_row", sql`${t.id} = 1`)],
 );

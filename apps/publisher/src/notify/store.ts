@@ -64,6 +64,13 @@ export interface NotificationRecord extends AlertNotice {
   resolvedNote?: string;
 }
 
+/** “消息通知”页的设置(单行) */
+export interface NotificationSettingsRecord {
+  /** 推送到钉钉的通知类型;没选过时为 undefined,用 DEFAULT_PUSH_KINDS */
+  pushKinds?: string[];
+  updatedAt: Date;
+}
+
 export interface NotificationQuery {
   userId: string;
   /** 管理员才看得到告警 */
@@ -90,6 +97,8 @@ export interface NotificationStore {
   resolveByKey(key: string, note: string, at: Date): Promise<number>;
   /** 删掉 before 之前已读的通知和已处理的告警(没处理的告警、没读的通知不删),返回删掉的条数 */
   prune(before: Date): Promise<number>;
+  getSettings(): Promise<NotificationSettingsRecord | undefined>;
+  saveSettings(record: NotificationSettingsRecord): Promise<void>;
 }
 
 interface Row {
@@ -108,6 +117,15 @@ interface Row {
 export class MemoryNotificationStore implements NotificationStore {
   private rows: Row[] = [];
   private nextId = 1;
+  private settings: NotificationSettingsRecord | undefined;
+
+  async getSettings() {
+    return this.settings && structuredClone(this.settings);
+  }
+
+  async saveSettings(record: NotificationSettingsRecord) {
+    this.settings = structuredClone(record);
+  }
 
   async addNotice(at: Date, recipientId: string, notice: Notice) {
     this.rows.push({ id: this.nextId++, at, recipientId, notice: { ...notice }, reads: new Map() });

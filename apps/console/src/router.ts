@@ -21,6 +21,7 @@ export const router = createRouter({
     { path: "/certificate", component: () => import("./views/Certificate.vue"), meta: { title: "证书" } },
     { path: "/users", component: () => import("./views/Users.vue"), meta: { title: "人员" } },
     { path: "/departments", component: () => import("./views/Departments.vue"), meta: { title: "部门" } },
+    { path: "/notifications", component: () => import("./views/NotificationSettings.vue"), meta: { title: "消息通知" } },
     { path: "/dingtalk", component: () => import("./views/DingTalk.vue"), meta: { title: "钉钉" } },
     { path: "/agents", component: () => import("./views/AgentCallbacks.vue"), meta: { title: "Agent 接入" } },
     { path: "/update", component: () => import("./views/Update.vue"), meta: { title: "系统更新" } },

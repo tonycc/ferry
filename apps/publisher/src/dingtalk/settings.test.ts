@@ -128,26 +128,6 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
     expect(settings.messenger()).toBeUndefined();
   });
 
-  it("推送类型:默认是别人对应用的操作和告警;选过后按选的(可以都不选),只认已有的类型,换凭据后照常沿用;记审计", async () => {
-    const { settings, actions, make } = await setup();
-    await settings.saveCredentials("local:u-admin", { appKey: "key1", appSecret: "secret1" });
-    expect(settings.view().pushKinds).toEqual([
-      "app.visibility", "app.disabled", "app.enabled", "app.deleted", "app.transfer_in", "app.transfer_out", "alert", "alert.company",
-    ]);
-    await expect(settings.setPushKinds("local:u-admin", ["alert", "nope"])).rejects.toThrow("nope");
-    await settings.setPushKinds("local:u-admin", ["alert", "release.failed", "alert"]);
-    expect(settings.pushKinds()).toEqual(["release.failed", "alert"]);
-    const [, detail] = (await actions()).at(-1)!;
-    expect(detail).toBe("push");
-    const reloaded = make();
-    await reloaded.init();
-    expect(reloaded.pushKinds()).toEqual(["release.failed", "alert"]);
-    await settings.saveCredentials("local:u-admin", { appKey: "key2", appSecret: "secret2" });
-    expect(settings.pushKinds()).toEqual(["release.failed", "alert"]);
-    await settings.setPushKinds("local:u-admin", []);
-    expect(settings.pushKinds()).toEqual([]);
-  });
-
   it("用环境变量里的凭据时,AgentId 也用环境变量的;页面上改不了", async () => {
     const { settings } = await setup({ env: { appKey: "envkey", appSecret: "envsecret", agentId: "42" } });
     expect(settings.view().agentId).toBe("42");

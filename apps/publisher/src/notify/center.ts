@@ -1,7 +1,7 @@
 import type { Notifier } from "../adapters/types";
 import type { AuditLog } from "../audit/log";
 import { UserError } from "../errors";
-import type { AlertNotice, Notice, NotificationRecord, NotificationStore } from "./store";
+import { DEFAULT_PUSH_KINDS, NOTICE_KINDS, type AlertNotice, type Notice, type NoticeKind, type NotificationRecord, type NotificationSettingsRecord, type NotificationStore } from "./store";
 
 /** 已读的通知和已处理的告警保留多久 */
 export const NOTIFICATION_RETENTION_DAYS = 180;
@@ -55,6 +55,37 @@ export class NotificationCenter implements Notifier {
 
   private now() {
     return (this.options.now ?? (() => new Date()))();
+  }
+
+  private settingsRecord: NotificationSettingsRecord | undefined;
+
+  /** 启动时调用:读出“消息通知”页的设置 */
+  async init(): Promise<void> {
+    this.settingsRecord = await this.store.getSettings();
+  }
+
+  /** 推送到钉钉的通知类型:页面上选的,没选过时用默认的 */
+  pushKinds(): readonly NoticeKind[] {
+    const saved = this.settingsRecord?.pushKinds;
+    if (!saved) return DEFAULT_PUSH_KINDS;
+    return NOTICE_KINDS.filter((k) => saved.includes(k));
+  }
+
+  /** 平台管理员选择推送到钉钉的类型;可以一个都不选(只在控制台里看)。记审计日志 */
+  async setPushKinds(viewer: NotificationViewer, kinds: readonly string[]): Promise<void> {
+    if (!viewer.isAdmin) throw new UserError("forbidden", "只有平台管理员可以修改消息通知设置");
+    const unknown = kinds.filter((k) => !(NOTICE_KINDS as readonly string[]).includes(k));
+    if (unknown.length > 0) throw new UserError("invalid_input", `没有这种通知类型:${unknown.join("、")}`);
+    const next = NOTICE_KINDS.filter((k) => kinds.includes(k));
+    const current = this.pushKinds();
+    if (next.length === current.length && next.every((k) => current.includes(k))) return;
+    const record = { ...this.settingsRecord, pushKinds: [...next], updatedAt: this.now() };
+    await this.store.saveSettings(record);
+    this.settingsRecord = record;
+    await this.options.audit?.record(viewer.id, "notification.config", undefined, {
+      added: next.filter((k) => !current.includes(k)),
+      removed: current.filter((k) => !next.includes(k)),
+    });
   }
 
   /** 还没发完的外部发送(钉钉等) */

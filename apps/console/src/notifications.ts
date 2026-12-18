@@ -10,10 +10,10 @@ export async function loadNotificationSummary(): Promise<void> {
 
 type Kind = NotificationItem["kind"];
 
-/** 通知类型的名称,按收件人分组(钉钉页选推送哪些类型用) */
+/** 通知类型的名称,按收件人分组(“消息通知”页用) */
 export const NOTICE_KIND_GROUPS: { label: string; kinds: [Kind, string][] }[] = [
   {
-    label: "给应用负责人",
+    label: "应用负责人",
     kinds: [
       ["release.live", "发布成功"],
       ["release.failed", "发布或回滚失败"],
@@ -27,7 +27,7 @@ export const NOTICE_KIND_GROUPS: { label: string; kinds: [Kind, string][] }[] = 
     ],
   },
   {
-    label: "给平台管理员",
+    label: "平台管理员",
     kinds: [
       ["alert", "平台告警"],
       ["alert.company", "应用改为全公司可见"],

@@ -114,6 +114,27 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       expect((await notifications.summary(admin)).openAlerts).toEqual([]);
     });
 
+    it("推送到钉钉的类型:默认是别人对应用的操作和告警;管理员选过后按选的(可以都不选),只认已有的类型;重启后还在;记审计", async () => {
+      const { notifications, audit } = center();
+      await notifications.init();
+      expect(notifications.pushKinds()).toEqual([
+        "app.visibility", "app.disabled", "app.enabled", "app.deleted", "app.transfer_in", "app.transfer_out", "alert", "alert.company",
+      ]);
+      await expect(notifications.setPushKinds(alice, ["alert"])).rejects.toMatchObject({ code: "forbidden" });
+      await expect(notifications.setPushKinds(admin, ["alert", "nope"])).rejects.toThrow("nope");
+      await notifications.setPushKinds(admin, ["alert", "release.failed", "alert"]);
+      expect(notifications.pushKinds()).toEqual(["release.failed", "alert"]);
+      const [event] = await audit.list({ limit: 10, action: "notification.config" });
+      expect(event).toMatchObject({ actorId: admin.id, detail: { added: ["release.failed"] } });
+      expect((event!.detail.removed as string[]).length).toBe(7);
+
+      const restarted = center().notifications;
+      await restarted.init();
+      expect(restarted.pushKinds()).toEqual(["release.failed", "alert"]);
+      await notifications.setPushKinds(admin, []);
+      expect(notifications.pushKinds()).toEqual([]);
+    });
+
     it("翻页:从新到旧,before 之前的", async () => {
       const { notifications } = center();
       for (let i = 1; i <= 5; i++) await notifications.notify(alice.id, { kind: "release.live", message: `第 ${i} 条` });
@@ -287,6 +308,13 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       expect((await post("admin", `/api/notifications/${alertId}/resolve`)).statusCode).toBe(200);
       expect((await post("admin", "/api/notifications/read-all")).statusCode).toBe(200);
       expect((await post("admin", "/api/notifications/abc/read")).statusCode).toBe(400);
+      expect((await get("alice", "/api/admin/notification-settings")).statusCode).toBe(403);
+      const postJson = (user: string, url: string, body: unknown) =>
+        app.inject({ method: "POST", url, headers: { "x-test-user": user }, payload: body as object });
+      expect((await postJson("alice", "/api/admin/notification-settings", { pushKinds: [] })).statusCode).toBe(403);
+      const saved = (await postJson("admin", "/api/admin/notification-settings", { pushKinds: ["alert"] })).json();
+      expect(saved).toEqual({ pushKinds: ["alert"], dingtalkReady: false });
+      expect((await get("admin", "/api/admin/notification-settings")).json().pushKinds).toEqual(["alert"]);
       expect(new Set(channels)).toEqual(new Set(["console"]));
     });
   });
