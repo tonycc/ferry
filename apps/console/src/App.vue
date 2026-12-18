@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import {
   ArrowDown,
+  Bell,
   ArrowLeft,
   ArrowRight,
   CircleCheck,
@@ -75,6 +76,7 @@ const groups: NavGroup[] = [
     label: "系统配置",
     admin: true,
     items: [
+      { path: "/notifications", label: "消息通知", hint: "选择哪些通知同时推送到钉钉", icon: markRaw(Bell) },
       { path: "/dingtalk", label: "钉钉", hint: "配置钉钉应用、预览并开启通讯录同步", icon: markRaw(Connection) },
       { path: "/agents", label: "Agent 接入", hint: "维护云端 Agent 的回调地址", icon: markRaw(Cpu) },
       { path: "/certificate", label: "证书", hint: "查看到期状态与上传泛域名证书", icon: markRaw(Lock) },

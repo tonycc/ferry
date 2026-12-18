@@ -1,6 +1,6 @@
 import { and, desc, eq, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { AlertNotice, Notice, NoticeKind, NotificationQuery, NotificationRecord, NotificationStore } from "../notify/store";
+import type { AlertNotice, Notice, NoticeKind, NotificationQuery, NotificationRecord, NotificationSettingsRecord, NotificationStore } from "../notify/store";
 import * as schema from "./schema";
 
 const t = schema.notifications;
@@ -108,6 +108,20 @@ export class PostgresNotificationStore implements NotificationStore {
       .where(and(eq(t.alertKey, key), isNull(t.recipientId), isNull(t.resolvedAt)))
       .returning({ id: t.id });
     return rows.length;
+  }
+
+  async getSettings(): Promise<NotificationSettingsRecord | undefined> {
+    const [row] = await this.db.select().from(schema.notificationSettings).where(eq(schema.notificationSettings.id, 1));
+    if (!row) return undefined;
+    return { ...(row.pushKinds ? { pushKinds: row.pushKinds } : {}), updatedAt: row.updatedAt };
+  }
+
+  async saveSettings(record: NotificationSettingsRecord) {
+    const values = { pushKinds: record.pushKinds ?? null, updatedAt: record.updatedAt };
+    await this.db
+      .insert(schema.notificationSettings)
+      .values({ id: 1, ...values })
+      .onConflictDoUpdate({ target: schema.notificationSettings.id, set: values });
   }
 
   async prune(before: Date) {

@@ -239,6 +239,7 @@ export type AuditAction =
   | "department.managers"
   | "org.sync"
   | "dingtalk.config"
+  | "notification.config"
   | "setup.selfcheck"
   | "setup.complete"
   | "certificate.install"
@@ -341,8 +342,6 @@ export interface DingTalkSettingsView {
   syncMinutes: number;
   /** 发工作通知用的 AgentId;没有时不推送到钉钉 */
   agentId: string | null;
-  /** 推送到钉钉的通知类型 */
-  pushKinds: NotificationItem["kind"][];
   /** 服务设置了 SECRETS_KEY,能在页面上保存凭据 */
   canSave: boolean;
   envConfigured: boolean;

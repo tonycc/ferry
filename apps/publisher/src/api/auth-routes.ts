@@ -17,7 +17,6 @@ const tokenBody = z.object({ label: z.string().max(60).default("") });
 const dingtalkCredentialsBody = z.object({ appKey: z.string().max(500), appSecret: z.string().max(1000) });
 const dingtalkIntervalBody = z.object({ syncMinutes: z.number().int() });
 const dingtalkAgentBody = z.object({ agentId: z.string().max(40) });
-const dingtalkPushBody = z.object({ kinds: z.array(z.string().max(40)).max(50) });
 const departmentBody = z.object({ name: z.string().max(200), parentId: z.string().max(200).nullable() });
 const personBody = z.object({
   name: z.string().max(200),
@@ -230,12 +229,6 @@ export function registerAuthRoutes(
       app.post("/api/admin/dingtalk/agent", async (req) => {
         const user = await admin(req);
         await settings.setAgentId(user.id, dingtalkAgentBody.parse(req.body).agentId);
-        return view();
-      });
-      /** 推送到钉钉的通知类型 */
-      app.post("/api/admin/dingtalk/push", async (req) => {
-        const user = await admin(req);
-        await settings.setPushKinds(user.id, dingtalkPushBody.parse(req.body).kinds);
         return view();
       });
       /** 给自己发一条测试通知 */
