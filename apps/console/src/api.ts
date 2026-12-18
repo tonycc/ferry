@@ -90,6 +90,37 @@ export interface AccessibleApp {
   isOwner: boolean;
 }
 
+/** 站内通知(任务 3.12);alert 为 true 的是给全体平台管理员的告警 */
+export interface NotificationItem {
+  id: number;
+  at: string;
+  kind:
+    | "release.live"
+    | "release.failed"
+    | "app.visibility"
+    | "app.unpublished"
+    | "app.disabled"
+    | "app.enabled"
+    | "app.deleted"
+    | "app.transfer_in"
+    | "app.transfer_out"
+    | "alert"
+    | "alert.company";
+  alert: boolean;
+  message: string;
+  appName?: string;
+  releaseId?: string;
+  read: boolean;
+  resolvedAt?: string;
+  resolvedByName?: string;
+  resolvedNote?: string;
+}
+
+export interface NotificationSummary {
+  unread: number;
+  openAlerts: NotificationItem[];
+}
+
 export interface ReleaseSummary {
   releaseId: string;
   kind: "publish" | "rollback";
@@ -212,7 +243,8 @@ export type AuditAction =
   | "setup.complete"
   | "certificate.install"
   | "agent_callback.create"
-  | "agent_callback.delete";
+  | "agent_callback.delete"
+  | "alert.resolve";
 
 /** 一条审计记录 */
 export interface AuditEvent {
@@ -307,6 +339,8 @@ export interface DingTalkSettingsView {
   appKey: string | null;
   enabled: boolean;
   syncMinutes: number;
+  /** 发工作通知用的 AgentId;没有时不推送到钉钉 */
+  agentId: string | null;
   /** 服务设置了 SECRETS_KEY,能在页面上保存凭据 */
   canSave: boolean;
   envConfigured: boolean;

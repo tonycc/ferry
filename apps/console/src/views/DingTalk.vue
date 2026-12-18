@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Connection, Refresh, View } from "@element-plus/icons-vue";
+import { Bell, Connection, Refresh, View } from "@element-plus/icons-vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
 import { api, ApiError, type DingTalkConnection, type DingTalkPreview, type DingTalkPreviewKey, type DingTalkSettingsView } from "../api";
@@ -13,12 +13,14 @@ import { relativeTime, time, type TagType } from "../labels";
 const settings = ref<DingTalkSettingsView>();
 const loading = ref(true);
 const forbidden = ref(false);
-const busy = ref<"save" | "test" | "preview" | "enable" | "pause" | "interval" | "clear">();
+const busy = ref<"save" | "test" | "preview" | "enable" | "pause" | "interval" | "clear" | "agent" | "notice">();
 
 const form = reactive({ appKey: "", appSecret: "" });
 const connection = ref<DingTalkConnection>();
 const preview = ref<DingTalkPreview>();
 const minutes = ref(60);
+const agentId = ref("");
+const noticeResult = ref<{ ok: true } | { ok: false; error: string }>();
 
 const MODE: Record<DingTalkSettingsView["mode"], [TagType, string]> = {
   page: ["primary", "页面配置"],
@@ -67,6 +69,7 @@ async function load() {
     settings.value = await api.get<DingTalkSettingsView>("/api/admin/dingtalk");
     form.appKey = settings.value.appKey ?? "";
     minutes.value = settings.value.syncMinutes;
+    agentId.value = settings.value.agentId ?? "";
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     else ElMessage.error((err as Error).message);
@@ -153,6 +156,18 @@ async function pause() {
 async function saveInterval() {
   const next = await act("interval", () => api.post<DingTalkSettingsView>("/api/admin/dingtalk/interval", { syncMinutes: minutes.value }), "已保存同步周期");
   if (next) settings.value = next;
+}
+
+async function saveAgent() {
+  const next = await act("agent", () => api.post<DingTalkSettingsView>("/api/admin/dingtalk/agent", { agentId: agentId.value }), agentId.value.trim() ? "已保存 AgentId" : "已关闭钉钉推送");
+  if (!next) return;
+  settings.value = next;
+  agentId.value = next.agentId ?? "";
+  noticeResult.value = undefined;
+}
+
+async function testNotice() {
+  noticeResult.value = await act("notice", () => api.post<{ ok: true } | { ok: false; error: string }>("/api/admin/dingtalk/test-notice"));
 }
 
 async function clear() {
@@ -284,6 +299,31 @@ onMounted(() => void load());
         <p v-else class="status-note">同步周期 {{ settings.syncMinutes }} 分钟（服务配置 DINGTALK_SYNC_MINUTES）</p>
       </div>
 
+      <!-- 工作通知 -->
+      <div v-if="settings.mode !== 'none'" class="content-panel">
+        <div class="panel-toolbar">
+          <div class="filter-bar">
+            <div class="panel-title">工作通知</div>
+            <StatusTag :type="settings.agentId ? 'success' : 'info'">{{ settings.agentId ? "推送已开启" : "未开启" }}</StatusTag>
+          </div>
+          <el-button :icon="Bell" :loading="busy === 'notice'" :disabled="!!busy || !settings.agentId" @click="testNotice">发测试通知给我</el-button>
+        </div>
+        <p class="panel-note">
+          应用要开通“工作通知”权限。告警，以及应用被停用、恢复、删除、转交、被别人改可见范围，会同时以这个应用的名义推送到钉钉；
+          收件人是从钉钉同步来的人。
+        </p>
+        <div v-if="settings.mode === 'page'" class="interval-row">
+          <span class="field-label">AgentId</span>
+          <el-input v-model="agentId" maxlength="20" placeholder="应用详情页里的 AgentId，留空表示不推送" class="agent-input" />
+          <el-button :disabled="!!busy || agentId.trim() === (settings.agentId ?? '')" :loading="busy === 'agent'" @click="saveAgent">保存</el-button>
+        </div>
+        <p v-else class="status-note">AgentId {{ settings.agentId ?? "未设置" }}（服务配置 DINGTALK_AGENT_ID）</p>
+        <template v-if="noticeResult">
+          <el-alert v-if="noticeResult.ok" type="success" :closable="false" show-icon class="gap" title="已发出，到钉钉“工作通知”里查看" />
+          <el-alert v-else type="error" :closable="false" show-icon class="gap" :title="`没有发出：${noticeResult.error}`" />
+        </template>
+      </div>
+
       <!-- 预览结果 -->
       <div v-if="preview" class="content-panel">
         <div class="panel-toolbar">
@@ -332,6 +372,7 @@ onMounted(() => void load());
 .gap { margin-top: 12px; }
 .cred-form { max-width: 560px; margin-top: 16px; }
 .interval-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
+.agent-input { width: 300px; }
 .field-label { color: var(--color-text-secondary); font-size: 13px; }
 .stat-row { display: flex; gap: 12px; margin: 4px 0 12px; }
 .stat {

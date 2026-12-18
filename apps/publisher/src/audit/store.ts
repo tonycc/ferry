@@ -91,6 +91,8 @@ export const AUDIT_ACTIONS = [
   "setup.complete",
   /** 管理员在控制台装证书(替换或补装);detail.notAfter、detail.domains,detail.switchedToHttps 表示同时切到了 https */
   "certificate.install",
+  /** 管理员把站内告警标为已处理(任务 3.12);detail.alertId、detail.message */
+  "alert.resolve",
 ] as const;
 
 export type AuditAction = (typeof AUDIT_ACTIONS)[number];

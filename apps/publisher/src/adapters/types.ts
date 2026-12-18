@@ -1,3 +1,5 @@
+import type { AlertNotice, Notice } from "../notify/store";
+
 /**
  * 工作流只依赖这些接口,不直接依赖任何外部系统。
  * 每个接口在 fake.ts 里有内存假实现,真实实现各自一个文件。
@@ -137,8 +139,15 @@ export interface HealthChecker {
   check(host: string, path: string): Promise<HealthResult>;
 }
 
+/**
+ * 发送通知的方式(站内通知、服务日志、钉钉工作通知)。通知给某一个人;告警给全体平台管理员,adminIds 是发送时的管理员。
+ * 实现可以抛出错误,由 notify/center.ts 的 NotificationCenter 统一兜住,不影响调用它的流程
+ */
 export interface Notifier {
-  notify(userId: string, message: string): Promise<void>;
+  notify(userId: string, notice: Notice): Promise<void>;
+  alert(alert: AlertNotice, adminIds: readonly string[]): Promise<void>;
+  /** 后台任务恢复正常:处理这个 key 下还没处理的告警 */
+  resolveAlerts?(key: string, note: string): Promise<void>;
 }
 
 /**
@@ -146,6 +155,8 @@ export interface Notifier {
  * 用户 ID 和部门 ID 都带平台前缀(如 dingtalk:123),不同平台的 ID 不会冲突。
  */
 export interface Directory {
+  /** 在职、从钉钉同步来的人的钉钉 userid(发工作通知用);不支持时不实现 */
+  dingtalkIdOf?(userId: string): string | undefined;
   /** 用户当前所属的全部部门;不在组织架构里的用户返回空数组 */
   departmentsOf(userId: string): Promise<string[]>;
   /**

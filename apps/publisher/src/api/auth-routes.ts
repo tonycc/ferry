@@ -16,6 +16,7 @@ const changeBody = z.object({ currentPassword: z.string().max(200), newPassword:
 const tokenBody = z.object({ label: z.string().max(60).default("") });
 const dingtalkCredentialsBody = z.object({ appKey: z.string().max(500), appSecret: z.string().max(1000) });
 const dingtalkIntervalBody = z.object({ syncMinutes: z.number().int() });
+const dingtalkAgentBody = z.object({ agentId: z.string().max(40) });
 const departmentBody = z.object({ name: z.string().max(200), parentId: z.string().max(200).nullable() });
 const personBody = z.object({
   name: z.string().max(200),
@@ -223,6 +224,17 @@ export function registerAuthRoutes(
         const user = await admin(req);
         await settings.setSyncMinutes(user.id, dingtalkIntervalBody.parse(req.body).syncMinutes);
         return view();
+      });
+      /** 发工作通知用的 AgentId;空字符串表示不推送 */
+      app.post("/api/admin/dingtalk/agent", async (req) => {
+        const user = await admin(req);
+        await settings.setAgentId(user.id, dingtalkAgentBody.parse(req.body).agentId);
+        return view();
+      });
+      /** 给自己发一条测试通知 */
+      app.post("/api/admin/dingtalk/test-notice", async (req) => {
+        const user = await admin(req);
+        return settings.testNotice(directory.dingtalkIdOf?.(user.id));
       });
       app.post("/api/admin/dingtalk/clear", async (req) => {
         const user = await admin(req);

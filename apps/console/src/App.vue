@@ -27,6 +27,8 @@ import { certificateStatus, loadCertificateStatus } from "./certificate";
 import { loadUpdateStatus, updateStatus } from "./update";
 import AppAvatar from "./components/AppAvatar.vue";
 import FerryLogo from "./components/FerryLogo.vue";
+import NotificationBell from "./components/NotificationBell.vue";
+import { loadNotificationSummary, notificationSummary } from "./notifications";
 import StatusTag from "./components/StatusTag.vue";
 import { appStatus } from "./labels";
 import { loadMe, me } from "./session";
@@ -127,6 +129,19 @@ const certificateNotice = computed(() => {
   return undefined;
 });
 
+// ---- 站内通知(任务 3.12):未读数每分钟和换页时刷新;没处理的告警在管理员每一页顶部提示 ----
+const bellOpen = ref(false);
+const refreshNotifications = () => {
+  if (me.value) void loadNotificationSummary().catch(() => undefined);
+};
+watch(() => route.path, refreshNotifications);
+let notificationTimer: ReturnType<typeof setInterval> | undefined;
+const alertNotice = computed(() => {
+  const open = notificationSummary.value.openAlerts;
+  if (!me.value?.isAdmin || open.length === 0) return undefined;
+  return { text: open[0]!.message, more: open.length - 1 };
+});
+
 // ---- ⌘K / Ctrl+K 全局快速跳转 ----
 const paletteOpen = ref(false);
 const paletteQuery = ref("");
@@ -185,6 +200,8 @@ function onGlobalKeydown(e: KeyboardEvent) {
 onMounted(async () => {
   window.addEventListener("keydown", onGlobalKeydown);
   await loadMe().catch((err: Error) => ElMessage.error(err.message));
+  refreshNotifications();
+  notificationTimer = setInterval(refreshNotifications, 60_000);
   // 本机开发没有正式地址时没有证书页(接口 404),不提醒
   if (me.value?.isAdmin) {
     await Promise.all([
@@ -196,6 +213,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onGlobalKeydown);
+  clearInterval(notificationTimer);
 });
 
 // ---- 修改密码(含实时规则校验) ----
@@ -305,6 +323,8 @@ function onUserCommand(command: string) {
             <kbd class="kbd">{{ isMac ? "⌘K" : "Ctrl K" }}</kbd>
           </button>
 
+          <NotificationBell v-if="me" v-model:open="bellOpen" />
+
           <el-dropdown v-if="me" trigger="click" placement="bottom-end" @command="onUserCommand">
             <button class="user-button">
               <span class="user-avatar">{{ initial }}</span>
@@ -329,6 +349,12 @@ function onUserCommand(command: string) {
       <main class="main">
         <el-alert v-if="certificateNotice" class="cert-notice" :type="certificateNotice.type" :closable="false" show-icon>
           <template #title>{{ certificateNotice.text }} <router-link to="/certificate">去证书页</router-link></template>
+        </el-alert>
+        <el-alert v-if="alertNotice" class="cert-notice" type="error" :closable="false" show-icon>
+          <template #title>
+            {{ alertNotice.text }}<template v-if="alertNotice.more > 0">(还有 {{ alertNotice.more }} 条没处理的告警)</template>
+            <a href="#" @click.prevent.stop="bellOpen = true">查看</a>
+          </template>
         </el-alert>
         <router-view v-if="me" v-slot="{ Component }">
           <transition name="page-fade" mode="out-in">

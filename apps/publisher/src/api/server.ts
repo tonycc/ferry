@@ -1,3 +1,4 @@
+import type { NotificationCenter } from "../notify/center";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import Fastify, { type FastifyInstance, type FastifyReply } from "fastify";
 import { visibilitySchema } from "@ferry/manifest";
@@ -51,6 +52,8 @@ const auditQuery = z.object({
   before: z.coerce.number().int().positive().optional(),
   limit: z.coerce.number().int().min(1).max(200).optional(),
 });
+const notificationsQuery = z.object({ before: z.coerce.number().int().positive().optional() });
+const idParam = z.object({ id: z.coerce.number().int().positive() });
 const logsQuery = z.object({ lines: z.coerce.number().int().min(1).max(1000).optional() });
 
 export interface ServerOptions {
@@ -75,6 +78,8 @@ export interface ServerOptions {
   analytics?: AnalyticsService;
   /** 当前 Ferry 版本(注入给 MCP Server 上报) */
   version?: string;
+  /** 控制台的站内通知(任务 3.12);不传时没有 */
+  notifications?: NotificationCenter;
 }
 
 export function buildServer(
@@ -168,6 +173,28 @@ export function buildServer(
 
   // 控制台用:自己的应用加上下级员工的应用(isOwner 区分);agent 的 list_my_apps 只列自己的
   app.get("/api/apps", async (req) => service.listApps(await identity(req, "api"), { includeSubordinates: true }));
+
+  // ---- 站内通知(任务 3.12):只在网页上用,每人只看得到发给自己的;告警只有平台管理员看得到 ----
+  if (options.notifications) {
+    const center = options.notifications;
+    app.get("/api/notifications", async (req) => {
+      const { before } = notificationsQuery.parse(req.query);
+      return { items: await center.list(await identity(req, "console"), { limit: 30, beforeId: before }) };
+    });
+    app.get("/api/notifications/summary", async (req) => center.summary(await identity(req, "console")));
+    app.post("/api/notifications/read-all", async (req) => {
+      await center.markAllRead(await identity(req, "console"));
+      return { ok: true };
+    });
+    app.post("/api/notifications/:id/read", async (req) => {
+      await center.markRead(await identity(req, "console"), idParam.parse(req.params).id);
+      return { ok: true };
+    });
+    app.post("/api/notifications/:id/resolve", async (req) => {
+      await center.resolve(await identity(req, "console"), idParam.parse(req.params).id);
+      return { ok: true };
+    });
+  }
 
   // 控制台“可用应用”:按可见范围能打开的在线应用,只在网页上用
   app.get("/api/accessible-apps", async (req) => service.listAccessibleApps(await identity(req, "console")));

@@ -50,6 +50,7 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
     let resets = 0;
     let cancels = 0;
     const clients: { appKey: string; appSecret: string }[] = [];
+    const sent: { appKey: string; agentId: string; userIds: readonly string[]; content: string }[] = [];
     const store = storeCase.createDingTalk();
     const box = opts.box === null ? undefined : (opts.box ?? SecretBox.random());
     const make = () =>
@@ -73,6 +74,10 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
               if (credentials.appSecret === "wrong") throw new Error("取钉钉 accessToken 失败: invalidClientIdOrSecret");
               return check;
             },
+            sendWorkNotice: async (agentId, userIds, content) => {
+              if (agentId === "403") throw new Error("钉钉接口 /topapi/message/corpconversation/asyncsend_v2 返回错误 60011: 没有权限");
+              sent.push({ appKey: credentials.appKey, agentId, userIds, content });
+            },
           };
         },
       });
@@ -85,6 +90,7 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
       make,
       runs,
       clients,
+      sent,
       orgStore,
       actions,
       resets: () => resets,
@@ -92,6 +98,42 @@ describe.each(storeCases("ferry_test_dingtalk_settings"))("钉钉配置:$name", 
       advance: (ms: number) => void (now = new Date(now.getTime() + ms)),
     };
   }
+
+  it("AgentId:填了才推送;只能是数字;换成别的应用的凭据后清掉,同一应用换 Secret 时保留;测试通知发给自己", async () => {
+    const { settings, sent, actions, make } = await setup();
+    await settings.saveCredentials("local:u-admin", { appKey: "key1", appSecret: "secret1" });
+    expect(settings.messenger()).toBeUndefined();
+    expect(await settings.testNotice("dt-admin")).toEqual({ ok: false, error: "还没有填 AgentId" });
+    await expect(settings.setAgentId("local:u-admin", "abc")).rejects.toThrow("一串数字");
+    await settings.setAgentId("local:u-admin", " 3001 ");
+    expect(settings.view().agentId).toBe("3001");
+    expect((await actions()).at(-1)).toEqual(["dingtalk.config", "agent"]);
+    // 重新读出来也在
+    const reloaded = make();
+    await reloaded.init();
+    expect(reloaded.agentId()).toBe("3001");
+
+    expect(await settings.testNotice(undefined)).toMatchObject({ ok: false, error: expect.stringContaining("不是从钉钉同步来的") });
+    expect(await settings.testNotice("dt-admin")).toEqual({ ok: true });
+    expect(sent).toEqual([{ appKey: "key1", agentId: "3001", userIds: ["dt-admin"], content: expect.stringContaining("测试通知") }]);
+
+    await settings.saveCredentials("local:u-admin", { appKey: "key1", appSecret: "secret2" });
+    expect(settings.agentId()).toBe("3001");
+    await settings.saveCredentials("local:u-admin", { appKey: "key2", appSecret: "secret2" });
+    expect(settings.agentId()).toBeUndefined();
+
+    await settings.setAgentId("local:u-admin", "403");
+    expect(await settings.testNotice("dt-admin")).toMatchObject({ ok: false, error: expect.stringContaining("60011") });
+    await settings.setAgentId("local:u-admin", "");
+    expect(settings.messenger()).toBeUndefined();
+  });
+
+  it("用环境变量里的凭据时,AgentId 也用环境变量的;页面上改不了", async () => {
+    const { settings } = await setup({ env: { appKey: "envkey", appSecret: "envsecret", agentId: "42" } });
+    expect(settings.view().agentId).toBe("42");
+    expect(settings.messenger()).toBeDefined();
+    await expect(settings.setAgentId("local:u-admin", "43")).rejects.toThrow("服务配置");
+  });
 
   it("没有配置时什么都不开;环境变量里有凭据时用它,一直开着", async () => {
     const none = await setup();

@@ -19,6 +19,8 @@ export class MemoryDirectory implements Directory {
   /** 部门 ID → 在职的负责人 */
   private managers = new Map<string, Set<string>>();
   private users: DirectoryUser[] = [];
+  /** 在职人员 → 钉钉 userid(从钉钉同步来的人才有) */
+  private dingtalkIds = new Map<string, string>();
 
   /**
    * 用一份快照整体替换。先建好新数据再一次性换上,权限判定不会读到一半新一半旧的数据。
@@ -38,6 +40,7 @@ export class MemoryDirectory implements Directory {
       const active = (d.managerIds ?? []).filter((id) => members.has(id) && !inactive.has(id));
       if (active.length > 0) managers.set(d.id, new Set(active));
     }
+    this.dingtalkIds = new Map(snapshot.users.flatMap((u) => (u.active && u.dingtalkId ? [[u.id, u.dingtalkId] as const] : [])));
     this.managers = managers;
     this.parents = parents;
     this.members = members;
@@ -53,6 +56,11 @@ export class MemoryDirectory implements Directory {
       hasMobile: !!u.mobile?.trim(),
       jobNumber: u.jobNumber?.trim() || undefined,
     }));
+  }
+
+  /** 发钉钉工作通知用:在职、从钉钉同步来的人的钉钉 userid */
+  dingtalkIdOf(userId: string): string | undefined {
+    return this.dingtalkIds.get(userId);
   }
 
   async listDepartments(): Promise<{ id: string; parentId: string | null; name: string }[]> {

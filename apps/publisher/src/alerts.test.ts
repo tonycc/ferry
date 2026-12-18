@@ -14,33 +14,32 @@ function clock(start = Date.parse("2026-11-21T09:00:00Z")) {
 }
 
 describe("Alerts", () => {
-  it("send:发给每个管理员,同时写进日志", async () => {
+  it("send:一条告警发给全体管理员,同时写进日志", async () => {
     const notifier = new FakeNotifier();
     const logs: string[] = [];
     await new Alerts(notifier, ADMINS, { log: (m) => logs.push(m) }).send("备份失败");
     expect(notifier.sent.map((s) => s.userId)).toEqual(ADMINS);
     expect(notifier.sent[0]?.message).toContain("备份失败");
+    expect(notifier.alerts).toEqual([{ kind: "alert", message: "备份失败" }]);
     expect(logs.join("\n")).toContain("备份失败");
   });
 
-  it("没有管理员:只写日志并说明没发出去", async () => {
+  it("没有管理员:写日志并说明没发给任何人;站内照样存一份,以后设了管理员能看到", async () => {
     const notifier = new FakeNotifier();
     const logs: string[] = [];
     await new Alerts(notifier, [], { log: (m) => logs.push(m) }).send("备份失败");
     expect(notifier.sent).toEqual([]);
+    expect(notifier.alerts).toHaveLength(1);
     expect(logs.join("\n")).toContain("ADMIN_USERS");
   });
 
-  it("通知发送出错:不抛出,记日志,其他管理员照常收到", async () => {
+  it("通知发送出错:不抛出,记日志", async () => {
     const notifier = new FakeNotifier();
-    const notify = notifier.notify.bind(notifier);
-    notifier.notify = async (userId, message) => {
-      if (userId === ADMINS[0]) throw new Error("通知接口超时");
-      return notify(userId, message);
+    notifier.alert = async () => {
+      throw new Error("通知接口超时");
     };
     const logs: string[] = [];
-    await new Alerts(notifier, ADMINS, { log: (m) => logs.push(m) }).send("x");
-    expect(notifier.sent.map((s) => s.userId)).toEqual([ADMINS[1]]);
+    await expect(new Alerts(notifier, ADMINS, { log: (m) => logs.push(m) }).send("x")).resolves.toBeUndefined();
     expect(logs.join("\n")).toContain("通知接口超时");
   });
 
@@ -86,7 +85,7 @@ describe("Alerts", () => {
     expect(notifier.sent).toHaveLength(3);
   });
 
-  it("jobStatus:由好变坏时告警一次,一直失败不重复,恢复时再告诉一声", async () => {
+  it("jobStatus:由好变坏时告警一次,一直失败不重复,恢复时把那条告警自动标为已处理", async () => {
     const notifier = new FakeNotifier();
     const alerts = new Alerts(notifier, ["dingtalk:admin"], { log: () => {} });
     await alerts.jobStatus("把网关接入应用网络");
@@ -95,10 +94,11 @@ describe("Alerts", () => {
     await alerts.jobStatus("把网关接入应用网络", "Traefik 容器不存在");
     await alerts.jobStatus("把网关接入应用网络");
     await alerts.jobStatus("把网关接入应用网络");
-    expect(notifier.sent.map((s) => s.message)).toEqual([
-      "【Ferry 告警】把网关接入应用网络失败:Traefik 容器不存在",
-      "【Ferry 告警】把网关接入应用网络已恢复正常",
-    ]);
+    expect(notifier.sent.map((s) => s.message)).toEqual(["【Ferry 告警】把网关接入应用网络失败:Traefik 容器不存在"]);
+    expect(notifier.alerts[0]?.key).toBe("job:把网关接入应用网络");
+    // 每次成功都请求处理(重启后内存里不记得失败过);没有没处理的告警时什么也不做
+    const resolved = { key: "job:把网关接入应用网络", note: "把网关接入应用网络已恢复正常" };
+    expect(notifier.resolved).toEqual([resolved, resolved, resolved]);
   });
 });
 
@@ -225,10 +225,8 @@ describe("发布流程里的告警", () => {
 
   it("给管理员的告警发不出去:发布结果照常记下", async () => {
     const { adapters, publish } = setup();
-    const notify = adapters.notifier.notify.bind(adapters.notifier);
-    adapters.notifier.notify = async (userId, message) => {
-      if (userId === "dingtalk:admin") throw new Error("通知接口超时");
-      return notify(userId, message);
+    adapters.notifier.alert = async () => {
+      throw new Error("通知接口超时");
     };
     adapters.platform.failDeployMarkers.add("platform");
     adapters.platform.failDeployReason = "platform";

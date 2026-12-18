@@ -1,3 +1,4 @@
+import type { AlertNotice, Notice } from "../notify/store";
 import { MemoryArchiveStore } from "./archive-store";
 import { MemoryDirectory } from "./directory";
 import type {
@@ -231,9 +232,21 @@ export class FakeHealth implements HealthChecker {
 }
 
 export class FakeNotifier implements Notifier {
+  /** 每个收件人一条;告警给每位管理员各记一条,文字前面加“【Ferry 告警】” */
   sent: { userId: string; message: string }[] = [];
-  async notify(userId: string, message: string): Promise<void> {
-    this.sent.push({ userId, message });
+  notices: { userId: string; notice: Notice }[] = [];
+  alerts: AlertNotice[] = [];
+  resolved: { key: string; note: string }[] = [];
+  async notify(userId: string, notice: Notice): Promise<void> {
+    this.sent.push({ userId, message: notice.message });
+    this.notices.push({ userId, notice });
+  }
+  async alert(alert: AlertNotice, adminIds: readonly string[]): Promise<void> {
+    this.alerts.push(alert);
+    for (const userId of adminIds) this.sent.push({ userId, message: `【Ferry 告警】${alert.message}` });
+  }
+  async resolveAlerts(key: string, note: string): Promise<void> {
+    this.resolved.push({ key, note });
   }
 }
 

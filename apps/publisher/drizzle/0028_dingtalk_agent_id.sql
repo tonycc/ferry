@@ -1,0 +1,1 @@
+ALTER TABLE "dingtalk_settings" ADD COLUMN "agent_id" text;

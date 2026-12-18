@@ -116,8 +116,8 @@ const envSchema = z.object({
    */
   DEV_AUTH: z.enum(["true", "false"]).default("false"),
   /**
-   * 通知(给负责人的通知、给管理员的告警)怎么发。log:写进服务日志。
-   * 一期没有对外发通知的渠道,不设置时通知内容不会记录
+   * 通知(给负责人的通知、给管理员的告警)总会存进数据库,在控制台里看(站内通知)。
+   * log:另外写一份进服务日志
    */
   NOTIFY_VIA: z.enum(["log"]).optional(),
   /**
@@ -127,6 +127,8 @@ const envSchema = z.object({
    */
   DINGTALK_APP_KEY: z.string().optional(),
   DINGTALK_APP_SECRET: z.string().optional(),
+  /** 发钉钉工作通知用的应用 AgentId(只在用上面两个环境变量里的凭据时;在控制台保存了凭据就在“钉钉”页填) */
+  DINGTALK_AGENT_ID: z.string().regex(/^\d{1,20}$/, "DINGTALK_AGENT_ID 是一串数字").optional(),
   /** 多久同步一次(分钟) */
   DINGTALK_SYNC_MINUTES: z.coerce.number().int().min(5).default(60),
   /** 钉钉旧版服务端接口的地址,只在测试时换成本地的假钉钉 */

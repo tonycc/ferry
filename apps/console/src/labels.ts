@@ -138,6 +138,7 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "department.managers": "设置部门负责人",
   "org.sync": "钉钉同步",
   "dingtalk.config": "钉钉配置",
+  "alert.resolve": "处理告警",
   "setup.selfcheck": "初始化自检",
   "setup.complete": "完成初始化",
   "certificate.install": "安装证书",
@@ -230,6 +231,8 @@ export function auditDetail(e: AuditEvent): string {
         : `给 ${String(d.name ?? d.userId ?? "")} 生成专属初始密码${via(d)}`;
     case "password.initial":
       return "换了一个统一初始密码,旧的不能再用";
+    case "alert.resolve":
+      return String(d.message ?? "");
     case "password.change":
       return d.via === "setup" ? `${String(d.name ?? d.userId ?? "")} 在设置向导里设置了密码` : d.initial ? `首次登录,把${d.shared ? "统一" : ""}初始密码改成自己的` : "";
     case "user.create":

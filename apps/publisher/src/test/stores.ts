@@ -12,6 +12,8 @@ import { MemorySetupStore, type SetupStore } from "../setup/store";
 import { PostgresSetupStore } from "../db/postgres-setup-store";
 import { MemoryDingTalkSettingsStore, type DingTalkSettingsStore } from "../dingtalk/store";
 import { PostgresDingTalkSettingsStore } from "../db/postgres-dingtalk-settings-store";
+import { MemoryNotificationStore, type NotificationStore } from "../notify/store";
+import { PostgresNotificationStore } from "../db/postgres-notification-store";
 
 /**
  * 让同一组测试分别跑在内存存储和 PostgreSQL 存储上。
@@ -38,6 +40,8 @@ export interface StoreCase {
   createSetup(): SetupStore;
   /** 返回一个指向当前数据的钉钉配置存储 */
   createDingTalk(): DingTalkSettingsStore;
+  /** 返回一个指向当前数据的站内通知存储 */
+  createNotifications(): NotificationStore;
   /** 在 afterAll 里调用 */
   close(): Promise<void>;
 }
@@ -58,6 +62,7 @@ function memoryCase(): StoreCase {
   let audit = new MemoryAuditStore();
   let setup = new MemorySetupStore();
   let dingtalk = new MemoryDingTalkSettingsStore();
+  let notifications = new MemoryNotificationStore();
   return {
     name: "内存",
     init: async () => {},
@@ -67,6 +72,7 @@ function memoryCase(): StoreCase {
       audit = new MemoryAuditStore();
       setup = new MemorySetupStore();
       dingtalk = new MemoryDingTalkSettingsStore();
+      notifications = new MemoryNotificationStore();
     },
     create: () => new MemoryStore(),
     createOrg: () => org,
@@ -74,6 +80,7 @@ function memoryCase(): StoreCase {
     createAudit: () => audit,
     createSetup: () => setup,
     createDingTalk: () => dingtalk,
+    createNotifications: () => notifications,
     close: async () => {},
   };
 }
@@ -92,7 +99,7 @@ function postgresCase(adminUrl: string, dbName: string): StoreCase {
       database = await openDatabase(testUrl.toString());
     },
     async reset() {
-      await requireDb().db.execute(sql`TRUNCATE audit_events, app_confirmations, app_secrets, app_access_days, app_last_access, uploads, releases, apps, org_users, org_departments, user_passwords, sessions, oauth_codes, oauth_tokens, personal_tokens, agent_callbacks, instance_settings, setup_sessions, dingtalk_settings, initial_password RESTART IDENTITY CASCADE`);
+      await requireDb().db.execute(sql`TRUNCATE audit_events, app_confirmations, app_secrets, app_access_days, app_last_access, uploads, releases, apps, org_users, org_departments, user_passwords, sessions, oauth_codes, oauth_tokens, personal_tokens, agent_callbacks, instance_settings, setup_sessions, dingtalk_settings, initial_password, notification_reads, notifications RESTART IDENTITY CASCADE`);
     },
     create: () => new PostgresStore(requireDb().db),
     createOrg: () => new PostgresOrgStore(requireDb().db),
@@ -100,6 +107,7 @@ function postgresCase(adminUrl: string, dbName: string): StoreCase {
     createAudit: () => new PostgresAuditStore(requireDb().db),
     createSetup: () => new PostgresSetupStore(requireDb().db),
     createDingTalk: () => new PostgresDingTalkSettingsStore(requireDb().db),
+    createNotifications: () => new PostgresNotificationStore(requireDb().db),
     async close() {
       await database?.close();
     },
