@@ -58,6 +58,32 @@ export interface AppNotifierOptions {
 export class AppNotifier {
   constructor(private readonly options: AppNotifierOptions) {}
 
+  /**
+   * 已经占了额度、还没写进发送记录的人数(按应用)。查记录、比上限、占额度在同一个应用的锁里做,
+   * 写完记录才放掉:任何时候一次发送不是在这里就是在记录里(短暂两边都算,只会更严),并发请求不会一起超过上限。
+   * 前提是同一时间只有一个 Ferry 实例(和发布一样)
+   */
+  private readonly reserved = new Map<string, number>();
+  private readonly locks = new Map<string, Promise<unknown>>();
+
+  private async locked<T>(appName: string, fn: () => Promise<T>): Promise<T> {
+    const previous = this.locks.get(appName) ?? Promise.resolve();
+    const run = previous.catch(() => {}).then(fn);
+    const tail = run.catch(() => {});
+    this.locks.set(appName, tail);
+    try {
+      return await run;
+    } finally {
+      if (this.locks.get(appName) === tail) this.locks.delete(appName);
+    }
+  }
+
+  private release(appName: string, n: number) {
+    const left = (this.reserved.get(appName) ?? 0) - n;
+    if (left > 0) this.reserved.set(appName, left);
+    else this.reserved.delete(appName);
+  }
+
   private now() {
     return (this.options.now ?? (() => new Date()))();
   }
@@ -86,6 +112,11 @@ export class AppNotifier {
     const base = this.options.appUrl(app);
     const link = input.link ?? `${base}/`;
     if (!sameOrigin(link, base)) throw new AppNotifyError(400, "invalid_input", `link 只能是这个应用自己的页面(${base}/ 下)`);
+    // 正文里的网址钉钉也会显示成链接:同样只能是应用自己的,不能借 Ferry 的名义发钓鱼链接
+    const foreign = foreignUrls(input.text, base);
+    if (foreign.length > 0) {
+      throw new AppNotifyError(400, "invalid_input", `text 里只能有这个应用自己的网址(${base}/ 下),不能有 ${foreign.join("、")}`);
+    }
     const messenger = this.options.messenger();
     if (!messenger) throw new AppNotifyError(503, "dingtalk_unavailable", "Ferry 还没有配好钉钉工作通知,暂时发不了");
 
@@ -112,23 +143,39 @@ export class AppNotifier {
       return result;
     }
 
-    const used = await this.options.store.appNotifySent(app.name, new Date(at.getTime() - WINDOW_MS));
-    if (used + targets.length > settings.dailyLimit) {
-      throw new AppNotifyError(
-        429,
-        "daily_limit",
-        `这个应用 24 小时内最多发给 ${settings.dailyLimit} 人次,已经发了 ${used},这次要发 ${targets.length},没有发送`,
-      );
-    }
+    const count = targets.length;
+    await this.locked(app.name, async () => {
+      const used = (await this.options.store.appNotifySent(app.name, new Date(at.getTime() - WINDOW_MS))) + (this.reserved.get(app.name) ?? 0);
+      if (used + count > settings.dailyLimit) {
+        throw new AppNotifyError(
+          429,
+          "daily_limit",
+          `这个应用 24 小时内最多发给 ${settings.dailyLimit} 人次,已经发了 ${used},这次要发 ${count},没有发送`,
+        );
+      }
+      this.reserved.set(app.name, (this.reserved.get(app.name) ?? 0) + count);
+    });
+    let sent = 0;
     try {
       await messenger.send([...new Set(targets)], `【${app.name}】${input.text}\n${link}`);
+      sent = count;
     } catch (err) {
-      await this.options.store.addAppNotifyLog({ at, appName: app.name, requested: input.to.length, sent: 0 });
       throw new AppNotifyError(502, "dingtalk_error", `钉钉没有发出去:${(err as Error).message}`);
+    } finally {
+      try {
+        await this.options.store.addAppNotifyLog({ at, appName: app.name, requested: input.to.length, sent });
+      } finally {
+        this.release(app.name, count);
+      }
     }
-    await this.options.store.addAppNotifyLog({ at, appName: app.name, requested: input.to.length, sent: targets.length });
     return result;
   }
+}
+
+/** 正文里不是这个应用的网址(http://、https:// 开头,或 www. 开头的) */
+function foreignUrls(text: string, base: string): string[] {
+  const found = text.match(/(?:https?:\/\/|www\.)[^\s<>"'，。；、）)]+/gi) ?? [];
+  return found.filter((url) => !sameOrigin(/^www\./i.test(url) ? `http://${url}` : url, base));
 }
 
 function sameOrigin(link: string, base: string): boolean {

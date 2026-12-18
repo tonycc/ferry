@@ -73,7 +73,10 @@ function toggle(kind: Kind, on: boolean) {
 async function save() {
   saving.value = true;
   try {
-    apply(await api.post<SettingsView>("/api/admin/notification-settings", { pushKinds: pushKinds.value }));
+    // 只更新这个面板:另一个面板里没保存的改动留着
+    const view = await api.post<SettingsView>("/api/admin/notification-settings", { pushKinds: pushKinds.value });
+    settings.value = { ...view, appNotify: settings.value?.appNotify ?? view.appNotify };
+    pushKinds.value = [...view.pushKinds];
     ElMessage.success("已保存");
   } catch (err) {
     ElMessage.error((err as Error).message);
@@ -85,7 +88,9 @@ async function save() {
 async function saveAppNotify() {
   savingApp.value = true;
   try {
-    apply(await api.post<SettingsView>("/api/admin/notification-settings", { appNotify: appNotify.value }));
+    const view = await api.post<SettingsView>("/api/admin/notification-settings", { appNotify: appNotify.value });
+    settings.value = { ...view, pushKinds: settings.value?.pushKinds ?? view.pushKinds };
+    appNotify.value = { ...view.appNotify };
     ElMessage.success("已保存");
   } catch (err) {
     ElMessage.error((err as Error).message);

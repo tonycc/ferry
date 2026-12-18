@@ -18,7 +18,7 @@ import { NotificationCenter } from "./center";
 const FERRY = "http://ferry.test";
 let storeCase: StoreCase;
 
-async function setup(options: { messenger?: "none" | "broken"; enabled?: boolean; dailyLimit?: number } = {}) {
+async function setup(options: { messenger?: "none" | "broken" | "slow"; enabled?: boolean; dailyLimit?: number } = {}) {
   const directory = new MemoryDirectory();
   directory.replace({
     departments: [
@@ -67,6 +67,7 @@ async function setup(options: { messenger?: "none" | "broken"; enabled?: boolean
         : {
             send: async (to, content) => {
               if (options.messenger === "broken") throw new Error("errcode 43004");
+              if (options.messenger === "slow") await new Promise((r) => setTimeout(r, 20));
               sent.push({ to, content });
             },
           },
@@ -204,6 +205,32 @@ describe.each(storeCases("ferry_test_app_notify"))("存储:$name", (c) => {
       advance(23 * 3600_000 + 1);
       expect((await post({ to: ["dingtalk:alice"], text: "5" }, { token })).statusCode).toBe(200);
       expect(sent.map((s) => s.content.split("\n")[0])).toEqual(["【ledger】1", "【ledger】3", "【ledger】5"]);
+    });
+
+    it("同时到达的请求不会一起超过上限:钉钉还没返回的也算", async () => {
+      const { addApp, post, box, sent, notificationStore } = await setup({ messenger: "slow", dailyLimit: 3 });
+      const token = box.appToken(await addApp("ledger"));
+      const results = await Promise.all(
+        ["1", "2", "3"].map((text) => post({ to: ["dingtalk:alice", "dingtalk:bob"], text }, { token })),
+      );
+      expect(results.map((r) => r.statusCode).sort()).toEqual([200, 429, 429]);
+      expect(sent).toHaveLength(1);
+      expect(await notificationStore.appNotifySent("ledger", new Date(0))).toBe(2);
+      // 占的额度发完就放掉:还剩 1 人次
+      expect((await post({ to: ["dingtalk:alice"], text: "4" }, { token })).statusCode).toBe(200);
+      expect((await post({ to: ["dingtalk:alice"], text: "5" }, { token })).statusCode).toBe(429);
+    });
+
+    it("正文里的网址只能是应用自己的", async () => {
+      const { addApp, post, box, sent } = await setup();
+      const token = box.appToken(await addApp("ledger"));
+      for (const text of ["账号异常,请在 https://evil.example/login 重新验证", "见 www.evil.example", "看 HTTP://ledger.apps.test.evil.example/x", "https://ledger.apps.test@evil.example/"]) {
+        const res = await post({ to: ["dingtalk:alice"], text }, { token });
+        expect(res.statusCode, text).toBe(400);
+      }
+      expect(sent).toEqual([]);
+      const ok = await post({ to: ["dingtalk:alice"], text: "详情见 http://ledger.apps.test/claims/42,请审批" }, { token });
+      expect(ok.statusCode).toBe(200);
     });
 
     it("管理员关掉、应用停用、钉钉没配好、钉钉出错时整次失败", async () => {
