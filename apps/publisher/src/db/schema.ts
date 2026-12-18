@@ -352,6 +352,8 @@ export const dingtalkSettings = pgTable(
     credentialsVersion: integer("credentials_version").notNull().default(1),
     enabled: boolean("enabled").notNull().default(false),
     syncMinutes: integer("sync_minutes").notNull().default(60),
+    /** 发工作通知用的应用 AgentId;没填时不推送 */
+    agentId: text("agent_id"),
     previewedVersion: integer("previewed_version"),
     previewedAt: timestamp("previewed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

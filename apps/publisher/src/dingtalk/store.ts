@@ -6,6 +6,8 @@ export interface DingTalkSettingsRecord {
   credentialsVersion: number;
   enabled: boolean;
   syncMinutes: number;
+  /** 发工作通知用的应用 AgentId(任务 3.12);没填时不推送 */
+  agentId?: string;
   /** 最近一次预览成功时的凭据版本和时间;开启同步要求和当前凭据一致、且在有效期内 */
   previewedVersion?: number;
   previewedAt?: Date;

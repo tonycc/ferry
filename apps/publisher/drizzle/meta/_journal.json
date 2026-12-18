@@ -197,6 +197,13 @@
       "when": 1797563812130,
       "tag": "0027_notifications",
       "breakpoints": true
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797564728396,
+      "tag": "0028_dingtalk_agent_id",
+      "breakpoints": true
     }
   ]
 }

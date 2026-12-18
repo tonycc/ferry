@@ -10,6 +10,7 @@ import { storeCases, type StoreCase } from "../test/stores";
 import { appZip } from "../test/zip";
 import { Engine } from "../workflow/engine";
 import { NotificationCenter } from "./center";
+import { DingTalkNotifier } from "./dingtalk";
 import type { NotificationStore } from "./store";
 
 const alice = { id: "local:alice", departments: ["finance"], isAdmin: false };
@@ -287,5 +288,62 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       expect((await post("admin", "/api/notifications/abc/read")).statusCode).toBe(400);
       expect(new Set(channels)).toEqual(new Set(["console"]));
     });
+  });
+});
+
+describe("钉钉工作通知", () => {
+  function setup(configured = true) {
+    const sent: { userIds: readonly string[]; content: string }[] = [];
+    const ids: Record<string, string> = { [alice.id]: "dt-alice", [admin.id]: "dt-admin", [ops.id]: "dt-admin" };
+    const notifier = new DingTalkNotifier({
+      messenger: () => (configured ? { send: async (userIds, content) => void sent.push({ userIds, content }) } : undefined),
+      dingtalkIdOf: (id) => ids[id],
+      consoleUrl: "https://ferry.example.com/",
+      now: () => new Date("2026-12-18T01:30:00Z"),
+    });
+    return { notifier, sent };
+  }
+
+  it("只推送别人对你的应用做的事和告警;带控制台链接和北京时间", async () => {
+    const { notifier, sent } = setup();
+    await notifier.notify(alice.id, { kind: "release.live", message: "应用 a 已发布" });
+    await notifier.notify(alice.id, { kind: "app.unpublished", message: "应用 a 已下线" });
+    await notifier.notify(alice.id, { kind: "app.disabled", message: "应用 a 已被管理员停用" });
+    expect(sent).toEqual([
+      { userIds: ["dt-alice"], content: "【Ferry】应用 a 已被管理员停用\nhttps://ferry.example.com/console/\n12-18 09:30" },
+    ]);
+  });
+
+  it("告警一次发给所有有钉钉账号的管理员,去重;没有钉钉账号的人、没配好时不发", async () => {
+    const { notifier, sent } = setup();
+    await notifier.alert({ kind: "alert", message: "备份失败" }, [admin.id, ops.id, "local:nobody"]);
+    expect(sent).toEqual([{ userIds: ["dt-admin"], content: expect.stringContaining("告警:备份失败") }]);
+    await notifier.notify(bob.id, { kind: "app.disabled", message: "x" });
+    expect(sent).toHaveLength(1);
+    const off = setup(false);
+    await off.notifier.alert({ kind: "alert", message: "备份失败" }, [admin.id]);
+    expect(off.sent).toEqual([]);
+  });
+
+  it("很长的内容截断到钉钉的长度限制以内", async () => {
+    const { notifier, sent } = setup();
+    await notifier.alert({ kind: "alert", message: "错".repeat(3000) }, [admin.id]);
+    expect(Buffer.byteLength(sent[0]!.content)).toBeLessThan(2048);
+    expect(sent[0]!.content).toContain("…");
+  });
+
+  it("推送失败不影响站内通知", async () => {
+    const store = new (await import("./store")).MemoryNotificationStore();
+    const logs: string[] = [];
+    const center = new NotificationCenter(store, [], { log: (m) => logs.push(m) });
+    center.addSender(
+      new DingTalkNotifier({
+        messenger: () => ({ send: async () => { throw new Error("钉钉接口返回错误 60011"); } }),
+        dingtalkIdOf: () => "dt",
+      }),
+    );
+    await center.notify(alice.id, { kind: "app.disabled", message: "应用 a 已被管理员停用" });
+    expect(await center.summary(alice)).toMatchObject({ unread: 1 });
+    expect(logs.join("\n")).toContain("60011");
   });
 });

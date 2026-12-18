@@ -5,6 +5,12 @@ export interface ContactsSource {
   fetch(): Promise<Contacts>;
 }
 
+/** 发钉钉工作通知(任务 3.12) */
+export interface WorkNoticeSender {
+  /** 以 agentId 这个应用的名义给这些钉钉 userid 发一条文本工作通知 */
+  sendWorkNotice(agentId: string, userIds: readonly string[], content: string): Promise<void>;
+}
+
 /** “测试连接”的结果:只调几次接口,看凭据、权限范围和手机号权限是否都对 */
 export interface ConnectionCheck {
   /** 最上级部门(dept_id 1)的名称,就是企业名称 */
@@ -40,6 +46,8 @@ const MAX_RETRIES = 3;
 /** accessToken 不合法(40014)或过期(42001);别的错误码文档里没写明是 token 的问题,不在这里重试 */
 const BAD_TOKEN = new Set([40014, 42001]);
 const TIMEOUT_MS = 20_000;
+/** 发送工作通知每次最多 100 个接收人 */
+const NOTICE_BATCH = 100;
 
 /**
  * 从钉钉通讯录读出全部部门和人员。用的接口(按钉钉开放平台文档,2026-12 核对过;还没在真实企业上跑过):
@@ -53,7 +61,7 @@ const TIMEOUT_MS = 20_000;
  *
  * 错误信息里不带 AppSecret、accessToken 和接口返回的人员数据。
  */
-export class DingTalkContacts implements ContactsSource {
+export class DingTalkContacts implements ContactsSource, WorkNoticeSender {
   private readonly apiUrl: string;
   private readonly tokenUrl: string;
   private readonly fetchImpl: typeof fetch;
@@ -138,6 +146,20 @@ export class DingTalkContacts implements ContactsSource {
       sampled: list.length,
       withMobile: list.filter((u) => u.mobile?.trim()).length,
     };
+  }
+
+  /**
+   * 发工作通知:POST /topapi/message/corpconversation/asyncsend_v2 {agent_id, userid_list, msg}(2026-12 按文档核对)。
+   * 接口返回成功只表示钉钉收下了这次发送任务:超出频率限制(同一人同样的内容一天一条、每人每天 500 条)时也返回成功,但收不到
+   */
+  async sendWorkNotice(agentId: string, userIds: readonly string[], content: string): Promise<void> {
+    for (let i = 0; i < userIds.length; i += NOTICE_BATCH) {
+      await this.call("/topapi/message/corpconversation/asyncsend_v2", {
+        agent_id: Number(agentId),
+        userid_list: userIds.slice(i, i + NOTICE_BATCH).join(","),
+        msg: { msgtype: "text", text: { content } },
+      });
+    }
   }
 
   /** 调一个旧版服务端接口,返回 result。限流时等 1 秒重试,accessToken 失效时重新取一次 */

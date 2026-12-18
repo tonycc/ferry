@@ -155,6 +155,8 @@ export interface Notifier {
  * 用户 ID 和部门 ID 都带平台前缀(如 dingtalk:123),不同平台的 ID 不会冲突。
  */
 export interface Directory {
+  /** 在职、从钉钉同步来的人的钉钉 userid(发工作通知用);不支持时不实现 */
+  dingtalkIdOf?(userId: string): string | undefined;
   /** 用户当前所属的全部部门;不在组织架构里的用户返回空数组 */
   departmentsOf(userId: string): Promise<string[]>;
   /**

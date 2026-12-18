@@ -33,16 +33,25 @@ export interface NotificationViewer {
  * 发送失败只记日志、不抛出:调用它时操作已经生效(停用、下线、发布结果),通知出错不能让后面的步骤不做。
  */
 export class NotificationCenter implements Notifier {
+  private readonly senders: Notifier[];
+
   constructor(
     private readonly store: NotificationStore,
-    private readonly senders: readonly Notifier[] = [],
+    senders: readonly Notifier[] = [],
     private readonly options: {
       audit?: AuditLog;
       nameOf?: (userId: string) => Promise<string | undefined>;
       now?: () => Date;
       log?: (message: string) => void;
     } = {},
-  ) {}
+  ) {
+    this.senders = [...senders];
+  }
+
+  /** 启动时后建好的发送方式(钉钉工作通知要等钉钉配置读出来) */
+  addSender(sender: Notifier): void {
+    this.senders.push(sender);
+  }
 
   private now() {
     return (this.options.now ?? (() => new Date()))();

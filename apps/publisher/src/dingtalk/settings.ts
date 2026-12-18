@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { DingTalkContacts, type ConnectionCheck, type ContactsSource } from "../adapters/dingtalk-contacts";
+import { DingTalkContacts, type ConnectionCheck, type ContactsSource, type WorkNoticeSender } from "../adapters/dingtalk-contacts";
 import type { AuditLog } from "../audit/log";
 import { UserError } from "../errors";
 import type { MergeReport } from "../org/dingtalk";
@@ -21,6 +21,8 @@ export interface DingTalkEnvConfig {
   appKey?: string;
   appSecret?: string;
   syncMinutes: number;
+  /** 用环境变量里的凭据时,发工作通知用的 AgentId */
+  agentId?: string;
 }
 
 export interface DingTalkSettingsOptions {
@@ -32,7 +34,7 @@ export interface DingTalkSettingsOptions {
   sync: Pick<DingTalkSync, "run" | "reset" | "cancel">;
   audit: AuditLog;
   /** 创建钉钉客户端;测试时换成假的 */
-  client?: (credentials: { appKey: string; appSecret: string }) => ContactsSource & { check(): Promise<ConnectionCheck> };
+  client?: (credentials: { appKey: string; appSecret: string }) => ContactsSource & WorkNoticeSender & { check(): Promise<ConnectionCheck> };
   apiUrl?: string;
   tokenUrl?: string;
   now?: () => Date;
@@ -44,6 +46,8 @@ export const MAX_SYNC_MINUTES = 24 * 60;
 export const PREVIEW_TTL_MS = 24 * 3600_000;
 const MAX_KEY = 200;
 const MAX_SECRET = 500;
+/** 钉钉应用的 AgentId 是一串数字 */
+const AGENT_ID = /^\d{1,20}$/;
 /** 预览结果每类最多列出的名称 */
 const MAX_NAMES = 200;
 /** 加密 Client Secret 时的附加认证数据(SecretBox 按“应用名 + 密钥名”认证) */
@@ -56,6 +60,8 @@ export interface DingTalkSettingsView {
   /** 同步是否开着 */
   enabled: boolean;
   syncMinutes: number;
+  /** 发工作通知用的 AgentId;没有时不推送 */
+  agentId: string | null;
   /** 能否在页面上保存凭据(要 SECRETS_KEY) */
   canSave: boolean;
   /** 环境变量里有凭据:页面上清除配置后会改用它 */
@@ -171,6 +177,7 @@ export class DingTalkSettings {
       appKey,
       enabled: this.syncEnabled(),
       syncMinutes: this.syncMinutes(),
+      agentId: this.agentId() ?? null,
       canSave: !!this.options.box,
       envConfigured: this.envConfigured,
       previewedAt: this.previewValid() ? this.record!.previewedAt!.toISOString() : null,
@@ -195,6 +202,8 @@ export class DingTalkSettings {
       credentialsVersion: (previous?.credentialsVersion ?? 0) + 1,
       enabled: false,
       syncMinutes: previous?.syncMinutes ?? this.options.env.syncMinutes,
+      // AgentId 属于某个钉钉应用:换成别的应用的凭据时不再沿用
+      ...(previous?.agentId && previous.appKey === appKey ? { agentId: previous.agentId } : {}),
       updatedAt: this.now(),
     };
     await this.options.store.save(record);
@@ -284,6 +293,53 @@ export class DingTalkSettings {
     await this.update(actorId, { syncMinutes: minutes }, { change: "interval", syncMinutes: minutes, fromSyncMinutes: record.syncMinutes });
   }
 
+  /** 发工作通知用的 AgentId:页面上填的,没有时用环境变量 DINGTALK_AGENT_ID(只在用环境变量里的凭据时) */
+  agentId(): string | undefined {
+    const mode = this.mode();
+    if (mode === "page") return this.record!.agentId;
+    if (mode === "env") return this.options.env.agentId?.trim() || undefined;
+    return undefined;
+  }
+
+  /** 填写或清空(空字符串)AgentId;清空后不再推送 */
+  async setAgentId(actorId: string, value: string): Promise<void> {
+    const record = this.pageRecord();
+    const agentId = value.trim();
+    if (agentId && !AGENT_ID.test(agentId)) throw new UserError("invalid_input", "AgentId 是一串数字,在钉钉开发者后台的应用详情页可以看到");
+    if ((record.agentId ?? "") === agentId) return;
+    const patch: Partial<DingTalkSettingsRecord> = { agentId: agentId || undefined };
+    await this.update(actorId, patch, { change: "agent", ...(agentId ? { agentId } : {}) });
+  }
+
+  /**
+   * 推送工作通知用的发送方法;没配凭据或没填 AgentId 时为 undefined。
+   * 每次发送前现取,控制台上改了配置马上生效
+   */
+  messenger(): { send(userIds: readonly string[], content: string): Promise<void> } | undefined {
+    const agentId = this.agentId();
+    if (!agentId || this.mode() === "none") return undefined;
+    return {
+      send: async (userIds, content) => {
+        const credentials = this.credentials();
+        if (!credentials) return;
+        await this.clientFor(credentials).sendWorkNotice(agentId, userIds, content);
+      },
+    };
+  }
+
+  /** 给自己发一条测试通知,确认 AgentId 和“工作通知”权限都对 */
+  async testNotice(dingtalkUserId: string | undefined): Promise<{ ok: true } | { ok: false; error: string }> {
+    if (!dingtalkUserId) return { ok: false, error: "你的账号不是从钉钉同步来的,收不到钉钉通知" };
+    const messenger = this.messenger();
+    if (!messenger) return { ok: false, error: "还没有填 AgentId" };
+    try {
+      await messenger.send([dingtalkUserId], `【Ferry】这是一条测试通知:钉钉推送已接通(${shortTime(this.now())})`);
+      return { ok: true };
+    } catch (err) {
+      return { ok: false, error: (err as Error).message };
+    }
+  }
+
   /**
    * 清除页面上的配置。之后有环境变量里的凭据就用它(并且一直开着),没有就不再同步;
    * 已经从钉钉来的人员和部门保留,控制台上又能改了
@@ -344,6 +400,12 @@ export class DingTalkSettings {
       new DingTalkContacts({ ...credentials, apiUrl: this.options.apiUrl, tokenUrl: this.options.tokenUrl })
     );
   }
+}
+
+/** 北京时间“12-18 09:30”:推送内容带上时间,钉钉对同一人同样的内容一天只送一条 */
+export function shortTime(at: Date): string {
+  const t = new Date(at.getTime() + 8 * 3600_000).toISOString();
+  return `${t.slice(5, 10)} ${t.slice(11, 16)}`;
 }
 
 function summarize(report: MergeReport, names: Record<string, string>, canEnable: boolean): PreviewResult {

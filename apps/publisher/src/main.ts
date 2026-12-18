@@ -28,6 +28,7 @@ import { MemoryAuthStore, type AuthStore } from "./auth/store";
 import { PostgresAuthStore } from "./db/postgres-auth-store";
 import { LogNotifier } from "./adapters/log-notifier";
 import { NotificationCenter } from "./notify/center";
+import { DingTalkNotifier } from "./notify/dingtalk";
 import { MemoryNotificationStore, type NotificationStore } from "./notify/store";
 import { PostgresNotificationStore } from "./db/postgres-notification-store";
 import { consoleUrlOf, PublisherService } from "./service";
@@ -261,7 +262,12 @@ const dingtalk = new DingTalkSync(() => dingtalkSettings?.source(), organization
 dingtalkSettings = new DingTalkSettings({
   store: dingtalkStore,
   box: secretBox,
-  env: { appKey: config.DINGTALK_APP_KEY, appSecret: config.DINGTALK_APP_SECRET, syncMinutes: config.DINGTALK_SYNC_MINUTES },
+  env: {
+    appKey: config.DINGTALK_APP_KEY,
+    appSecret: config.DINGTALK_APP_SECRET,
+    syncMinutes: config.DINGTALK_SYNC_MINUTES,
+    agentId: config.DINGTALK_AGENT_ID,
+  },
   organization,
   sync: dingtalk,
   audit,
@@ -269,6 +275,13 @@ dingtalkSettings = new DingTalkSettings({
   tokenUrl: config.DINGTALK_TOKEN_URL,
 });
 await dingtalkSettings.init();
+// 钉钉工作通知(任务 3.12):在“钉钉”页填了 AgentId 就推送;收件人按同步下来的钉钉 userid
+{
+  const settings = dingtalkSettings;
+  notifications.addSender(
+    new DingTalkNotifier({ messenger: () => settings.messenger(), dingtalkIdOf: (id) => directory.dingtalkIdOf(id), consoleUrl: ferryUrl }),
+  );
+}
 if (instance.initialized) {
   const settings = dingtalkSettings;
   dingtalk.delayFirstRun(settings.syncMinutes() * 60_000, 120_000);

@@ -339,6 +339,8 @@ export interface DingTalkSettingsView {
   appKey: string | null;
   enabled: boolean;
   syncMinutes: number;
+  /** 发工作通知用的 AgentId;没有时不推送到钉钉 */
+  agentId: string | null;
   /** 服务设置了 SECRETS_KEY,能在页面上保存凭据 */
   canSave: boolean;
   envConfigured: boolean;

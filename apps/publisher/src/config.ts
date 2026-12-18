@@ -127,6 +127,8 @@ const envSchema = z.object({
    */
   DINGTALK_APP_KEY: z.string().optional(),
   DINGTALK_APP_SECRET: z.string().optional(),
+  /** 发钉钉工作通知用的应用 AgentId(只在用上面两个环境变量里的凭据时;在控制台保存了凭据就在“钉钉”页填) */
+  DINGTALK_AGENT_ID: z.string().regex(/^\d{1,20}$/, "DINGTALK_AGENT_ID 是一串数字").optional(),
   /** 多久同步一次(分钟) */
   DINGTALK_SYNC_MINUTES: z.coerce.number().int().min(5).default(60),
   /** 钉钉旧版服务端接口的地址,只在测试时换成本地的假钉钉 */

@@ -10,7 +10,7 @@
  *   DINGTALK_API_URL=http://127.0.0.1:18090
  *   DINGTALK_TOKEN_URL=http://127.0.0.1:18090/v1.0/oauth2/accessToken
  *
- * 只实现 Ferry 用到的四个接口,返回格式按钉钉开放平台文档。
+ * 只实现 Ferry 用到的几个接口,返回格式按钉钉开放平台文档。发工作通知只打印出来(要在钉钉页填 AgentId)。
  */
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -42,7 +42,7 @@ createServer((req, res) => {
       res.end(JSON.stringify(body));
     };
     const path = new URL(req.url ?? "/", "http://x").pathname;
-    const body = raw ? (JSON.parse(raw) as Record<string, number>) : {};
+    const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
     const data = read();
     const dept = data.departments.find((d) => d.dept_id === Number(body.dept_id));
     console.log(`${req.method} ${path} ${body.dept_id ?? ""}`);
@@ -66,6 +66,11 @@ createServer((req, res) => {
         const list = members.slice(cursor, cursor + size);
         const has_more = cursor + size < members.length;
         return send({ errcode: 0, result: { has_more, ...(has_more ? { next_cursor: cursor + size } : {}), list } });
+      }
+      case "/topapi/message/corpconversation/asyncsend_v2": {
+        const msg = body.msg as { text?: { content?: string } } | undefined;
+        console.log(`  工作通知 agent_id=${body.agent_id} → ${body.userid_list}\n  ${msg?.text?.content?.replace(/\n/g, "\n  ")}`);
+        return send({ errcode: 0, task_id: Date.now(), request_id: "fake" });
       }
       default:
         return send({ errcode: 404, errmsg: "fake: 没有这个接口" }, 404);

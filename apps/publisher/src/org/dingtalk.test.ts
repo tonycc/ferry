@@ -590,6 +590,21 @@ describe("DingTalkContacts", () => {
     expect(calls[0]!.body).toEqual({ appKey: "key", appSecret: "secret" });
   });
 
+  it("发工作通知:按 agent_id 和逗号分隔的 userid 发文本消息,每次最多 100 人;出错时抛出", async () => {
+    const { calls, fetchImpl } = fakeDingTalk({
+      ...baseHandlers,
+      "/topapi/message/corpconversation/asyncsend_v2": (b: Record<string, unknown>) =>
+        b.agent_id === 1 ? { errcode: 60011, errmsg: "没有权限" } : { errcode: 0, task_id: 1, request_id: "r" },
+    });
+    const ids = Array.from({ length: 150 }, (_, i) => `u${i}`);
+    await client(fetchImpl).sendWorkNotice("3001", ids, "你好");
+    const sends = calls.filter((c) => c.url.includes("asyncsend_v2"));
+    expect(sends.map((c) => (c.body.userid_list as string).split(",").length)).toEqual([100, 50]);
+    expect(sends[0]!.body).toMatchObject({ agent_id: 3001, msg: { msgtype: "text", text: { content: "你好" } } });
+    expect(sends[0]!.url).toContain("access_token=tok");
+    await expect(client(fetchImpl).sendWorkNotice("1", ["a"], "x")).rejects.toThrow("60011");
+  });
+
   it("限流时重试;accessToken 失效时重新取;别的错误直接失败,错误信息里没有密钥和令牌", async () => {
     const { calls, fetchImpl } = fakeDingTalk({
       ...baseHandlers,
