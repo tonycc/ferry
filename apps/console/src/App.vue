@@ -29,7 +29,7 @@ import { loadUpdateStatus, updateStatus } from "./update";
 import AppAvatar from "./components/AppAvatar.vue";
 import FerryLogo from "./components/FerryLogo.vue";
 import NotificationBell from "./components/NotificationBell.vue";
-import { loadNotificationSummary, notificationSummary } from "./notifications";
+import { loadNotificationSummary } from "./notifications";
 import StatusTag from "./components/StatusTag.vue";
 import { appStatus } from "./labels";
 import { loadMe, me } from "./session";
@@ -131,18 +131,12 @@ const certificateNotice = computed(() => {
   return undefined;
 });
 
-// ---- 站内通知(任务 3.12):未读数每分钟和换页时刷新;没处理的告警在管理员每一页顶部提示 ----
-const bellOpen = ref(false);
+// ---- 站内通知(任务 3.12):只在顶栏铃铛里;未读数每分钟和换页时刷新 ----
 const refreshNotifications = () => {
   if (me.value) void loadNotificationSummary().catch(() => undefined);
 };
 watch(() => route.path, refreshNotifications);
 let notificationTimer: ReturnType<typeof setInterval> | undefined;
-const alertNotice = computed(() => {
-  const open = notificationSummary.value.openAlerts;
-  if (!me.value?.isAdmin || open.length === 0) return undefined;
-  return { text: open[0]!.message, more: open.length - 1 };
-});
 
 // ---- ⌘K / Ctrl+K 全局快速跳转 ----
 const paletteOpen = ref(false);
@@ -325,7 +319,7 @@ function onUserCommand(command: string) {
             <kbd class="kbd">{{ isMac ? "⌘K" : "Ctrl K" }}</kbd>
           </button>
 
-          <NotificationBell v-if="me" v-model:open="bellOpen" />
+          <NotificationBell v-if="me" />
 
           <el-dropdown v-if="me" trigger="click" placement="bottom-end" @command="onUserCommand">
             <button class="user-button">
@@ -351,12 +345,6 @@ function onUserCommand(command: string) {
       <main class="main">
         <el-alert v-if="certificateNotice" class="cert-notice" :type="certificateNotice.type" :closable="false" show-icon>
           <template #title>{{ certificateNotice.text }} <router-link to="/certificate">去证书页</router-link></template>
-        </el-alert>
-        <el-alert v-if="alertNotice" class="cert-notice" type="error" :closable="false" show-icon>
-          <template #title>
-            {{ alertNotice.text }}<template v-if="alertNotice.more > 0">(还有 {{ alertNotice.more }} 条没处理的告警)</template>
-            <a href="#" @click.prevent.stop="bellOpen = true">查看</a>
-          </template>
         </el-alert>
         <router-view v-if="me" v-slot="{ Component }">
           <transition name="page-fade" mode="out-in">

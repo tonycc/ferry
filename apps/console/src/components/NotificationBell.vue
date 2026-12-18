@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Bell } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
-import { ref } from "vue";
+import { computed, ref } from "vue";
 import { useRouter } from "vue-router";
 import { api, type NotificationItem } from "../api";
 import { relativeTime, time } from "../labels";
@@ -65,14 +65,22 @@ function go(n: NotificationItem) {
 }
 
 const openAlert = (n: NotificationItem) => n.alert && !n.resolvedAt;
+/** 没处理的告警:读过了也一直在铃铛上标出,直到有管理员标为已处理 */
+const openAlertCount = computed(() => notificationSummary.value.openAlerts.length);
 </script>
 
 <template>
   <el-popover v-model:visible="open" trigger="click" placement="bottom-end" :width="380" popper-class="notification-popper" @show="load()">
     <template #reference>
-      <button type="button" class="bell" :class="{ open }" :aria-label="`通知,${notificationSummary.unread} 条未读`">
+      <button
+        type="button"
+        class="bell"
+        :class="{ open, alerting: openAlertCount > 0 }"
+        :aria-label="`通知,${notificationSummary.unread} 条未读${openAlertCount > 0 ? `,${openAlertCount} 条告警没处理` : ''}`"
+      >
         <el-icon :size="17"><Bell /></el-icon>
         <span v-if="notificationSummary.unread > 0" class="bell-count">{{ notificationSummary.unread > 99 ? "99+" : notificationSummary.unread }}</span>
+        <span v-else-if="openAlertCount > 0" class="bell-dot" />
       </button>
     </template>
 
@@ -132,6 +140,17 @@ const openAlert = (n: NotificationItem) => n.alert && !n.resolvedAt;
   border-color: var(--color-brand-border);
   background: #fff;
   color: var(--color-brand);
+}
+.bell.alerting { border-color: #FCA5A5; color: #DC2626; }
+.bell-dot {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  width: 10px;
+  height: 10px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #EF4444;
 }
 .bell-count {
   position: absolute;
