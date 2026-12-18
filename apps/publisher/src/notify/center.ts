@@ -57,20 +57,38 @@ export class NotificationCenter implements Notifier {
     return (this.options.now ?? (() => new Date()))();
   }
 
+  /** 还没发完的外部发送(钉钉等) */
+  private readonly pending = new Set<Promise<void>>();
+
+  /**
+   * 外部发送方式不等它发完:钉钉慢或连不上时可能要几十秒,不能拖住停用、删除、发布结束这些操作。
+   * 出错只记日志
+   */
+  private dispatch(send: () => Promise<void>, failure: string): void {
+    const task = Promise.resolve()
+      .then(send)
+      .catch((err) => this.log(failure, err))
+      .finally(() => this.pending.delete(task));
+    this.pending.add(task);
+  }
+
+  /** 等还没发完的外部发送结束(测试和退出前用) */
+  async drain(): Promise<void> {
+    while (this.pending.size > 0) await Promise.all([...this.pending]);
+  }
+
   private log(message: string, err: unknown) {
     (this.options.log ?? ((m) => console.error(m)))(`${message}: ${(err as Error)?.message ?? String(err)}`);
   }
 
   async notify(userId: string, notice: Notice): Promise<void> {
     await this.store.addNotice(this.now(), userId, notice).catch((err) => this.log(`保存给 ${userId} 的通知失败(${notice.message})`, err));
-    await Promise.all(
-      this.senders.map((s) => s.notify(userId, notice).catch((err) => this.log(`给 ${userId} 发通知失败`, err))),
-    );
+    for (const s of this.senders) this.dispatch(() => s.notify(userId, notice), `给 ${userId} 发通知失败`);
   }
 
   async alert(alert: AlertNotice, adminIds: readonly string[]): Promise<void> {
     await this.store.addAlert(this.now(), alert).catch((err) => this.log(`保存告警失败(${alert.message})`, err));
-    await Promise.all(this.senders.map((s) => s.alert(alert, adminIds).catch((err) => this.log("发送告警失败", err))));
+    for (const s of this.senders) this.dispatch(() => s.alert(alert, adminIds), "发送告警失败");
   }
 
   async resolveAlerts(key: string, note: string): Promise<void> {

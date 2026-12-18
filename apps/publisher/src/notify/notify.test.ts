@@ -170,6 +170,7 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       const notifications = new NotificationCenter(broken, [failing, ok], { log: (m) => logs.push(m) });
       await expect(notifications.notify(alice.id, { kind: "release.live", message: "x" })).resolves.toBeUndefined();
       await expect(notifications.alert({ kind: "alert", message: "y" }, [admin.id])).resolves.toBeUndefined();
+      await notifications.drain();
       expect(sent).toEqual(["x", "y"]);
       expect(logs.join("\n")).toContain("数据库断开");
       expect(logs.join("\n")).toContain("钉钉超时");
@@ -332,6 +333,25 @@ describe("钉钉工作通知", () => {
     expect(sent[0]!.content).toContain("…");
   });
 
+  it("推送很慢时不等它:通知马上存好、调用方马上返回", async () => {
+    const store = new (await import("./store")).MemoryNotificationStore();
+    const center = new NotificationCenter(store, [], { log: () => {} });
+    let release!: () => void;
+    const sent: string[] = [];
+    center.addSender(
+      new DingTalkNotifier({
+        messenger: () => ({ send: async (_ids, c) => { await new Promise<void>((r) => (release = r)); sent.push(c); } }),
+        dingtalkIdOf: () => "dt",
+      }),
+    );
+    await center.notify(alice.id, { kind: "app.disabled", message: "应用 a 已被管理员停用" });
+    expect(await center.summary(alice)).toMatchObject({ unread: 1 });
+    expect(sent).toEqual([]);
+    release();
+    await center.drain();
+    expect(sent).toHaveLength(1);
+  });
+
   it("推送失败不影响站内通知", async () => {
     const store = new (await import("./store")).MemoryNotificationStore();
     const logs: string[] = [];
@@ -343,6 +363,7 @@ describe("钉钉工作通知", () => {
       }),
     );
     await center.notify(alice.id, { kind: "app.disabled", message: "应用 a 已被管理员停用" });
+    await center.drain();
     expect(await center.summary(alice)).toMatchObject({ unread: 1 });
     expect(logs.join("\n")).toContain("60011");
   });

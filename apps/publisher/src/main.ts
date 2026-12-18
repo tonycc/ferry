@@ -421,7 +421,8 @@ const server = buildServer(service, identity, {
 // 退出前先停止接受新请求,再把访问记录写库
 const shutdown = createShutdown({
   close: () => server.close(),
-  flush: () => access.flush(),
+  // 访问记录写库,同时等还没发完的钉钉通知(都有超时上限)
+  flush: () => Promise.all([access.flush(), notifications.drain()]),
   exit: (code) => process.exit(code),
   log: (m) => server.log.error(m),
 });
