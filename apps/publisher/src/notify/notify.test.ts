@@ -105,6 +105,14 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       expect(resolved?.resolvedByName).toBeUndefined();
     });
 
+    it("Ferry 重启后任务恢复正常:数据库里的告警照样自动处理", async () => {
+      const { notifications } = center();
+      await new Alerts(notifications, [admin.id], { log: () => {} }).jobStatus("定时备份(应用 crm)", "pg-crm 失败");
+      // 新进程里的 Alerts 不记得失败过
+      await new Alerts(notifications, [admin.id], { log: () => {} }).jobStatus("定时备份(应用 crm)");
+      expect((await notifications.summary(admin)).openAlerts).toEqual([]);
+    });
+
     it("翻页:从新到旧,before 之前的", async () => {
       const { notifications } = center();
       for (let i = 1; i <= 5; i++) await notifications.notify(alice.id, { kind: "release.live", message: `第 ${i} 条` });

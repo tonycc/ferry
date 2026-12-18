@@ -106,9 +106,12 @@ export class Alerts {
       if (wasFailing) return;
       this.failingJobs.set(job, error);
       await this.send(`${job}失败:${error}`, { key });
-    } else if (wasFailing) {
-      this.failingJobs.delete(job);
-      this.log(`[告警] ${job}已恢复正常`);
+    } else {
+      if (wasFailing) {
+        this.failingJobs.delete(job);
+        this.log(`[告警] ${job}已恢复正常`);
+      }
+      // 每次成功都处理一遍:Ferry 重启后内存里不记得失败过,数据库里的告警仍要在恢复时关掉
       await this.notifier.resolveAlerts?.(key, `${job}已恢复正常`)
         .catch((err: unknown) => this.log(`自动处理告警失败: ${(err as Error).message ?? String(err)}`));
     }

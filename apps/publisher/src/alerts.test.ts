@@ -96,7 +96,9 @@ describe("Alerts", () => {
     await alerts.jobStatus("把网关接入应用网络");
     expect(notifier.sent.map((s) => s.message)).toEqual(["【Ferry 告警】把网关接入应用网络失败:Traefik 容器不存在"]);
     expect(notifier.alerts[0]?.key).toBe("job:把网关接入应用网络");
-    expect(notifier.resolved).toEqual([{ key: "job:把网关接入应用网络", note: "把网关接入应用网络已恢复正常" }]);
+    // 每次成功都请求处理(重启后内存里不记得失败过);没有没处理的告警时什么也不做
+    const resolved = { key: "job:把网关接入应用网络", note: "把网关接入应用网络已恢复正常" };
+    expect(notifier.resolved).toEqual([resolved, resolved, resolved]);
   });
 });
 
