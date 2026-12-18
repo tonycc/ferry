@@ -99,7 +99,7 @@ function postgresCase(adminUrl: string, dbName: string): StoreCase {
       database = await openDatabase(testUrl.toString());
     },
     async reset() {
-      await requireDb().db.execute(sql`TRUNCATE audit_events, app_confirmations, app_secrets, app_access_days, app_last_access, uploads, releases, apps, org_users, org_departments, user_passwords, sessions, oauth_codes, oauth_tokens, personal_tokens, agent_callbacks, instance_settings, setup_sessions, dingtalk_settings, initial_password, notification_reads, notifications, notification_settings RESTART IDENTITY CASCADE`);
+      await requireDb().db.execute(sql`TRUNCATE audit_events, app_confirmations, app_secrets, app_access_days, app_last_access, uploads, releases, apps, org_users, org_departments, user_passwords, sessions, oauth_codes, oauth_tokens, personal_tokens, agent_callbacks, instance_settings, setup_sessions, dingtalk_settings, initial_password, notification_reads, notifications, notification_settings, app_notify_log RESTART IDENTITY CASCADE`);
     },
     create: () => new PostgresStore(requireDb().db),
     createOrg: () => new PostgresOrgStore(requireDb().db),

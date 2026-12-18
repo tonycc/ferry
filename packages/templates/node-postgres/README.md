@@ -6,6 +6,7 @@ TypeScript(Node.js 标准库的 http 模块)加 PostgreSQL 的网页应用。适
 
 - `app.yaml`:发布清单。`name` 改成应用名,`visibility` 改成用户选定的可见范围(self 仅自己、department 本部门、company 全公司;后两档第一次上线后要用户在 Ferry 网页上确认才生效)。
 - `src/server.ts`:应用代码。`/healthz` 是健康检查接口,要保留,数据库连不上时返回非 200。
+- `src/notify.ts`:给同事发钉钉工作通知的 `notify(收件人 ID 数组, 正文, 链接?)`,由 Ferry 代发。用不到时可以删掉。
 - `src/migrate.ts`:执行迁移的脚本,每次发布都会运行,一般不用改。
 - `migrations/`:数据库结构变更,按文件名顺序执行,每个文件只执行一次。改表结构时新增一个文件(如 `002_add_amount.sql`),不要改已经发布过的文件。
 - `package.json`:依赖。运行时用的写在 `dependencies`,只在编译时用的(类型定义等)写在 `devDependencies`,版本号要真实存在。
@@ -40,6 +41,10 @@ npm install && npm run build
   下载走应用自己的接口并检查权限,都带 `X-Content-Type-Options: nosniff`。只有 png、jpeg、gif、webp 图片可以直接显示(Content-Type 由服务端从这四个里取);
   其他文件(包括 SVG、HTML)带 `Content-Disposition: attachment`、Content-Type 用 `application/octet-stream`;
   中文文件名写成 `attachment; filename*=UTF-8''${encodeURIComponent(文件名)}`,直接写 `filename="中文名"` 会报错。
+- 钉钉通知:在服务端调用 `src/notify.ts` 的 `notify()`,收件人用 Ferry 用户 ID(存下来的 `X-Ferry-User-Id`,
+  或成员页查到的 ID),只发得到能打开这个应用的在职同事。不要让用户去建钉钉群机器人。
+  `notify()` 发不出去时只返回 `ok: false`,不抛错;不要让通知失败影响保存、审批这些操作。
+  本地运行时没有 `FERRY_NOTIFY_URL`,`notify()` 什么都不发。
 - 本地调试:直接运行时没有 Ferry 的网关,除了 `/healthz` 都返回 401。请求时自己带上身份请求头,例如
   `curl -H 'X-Ferry-User-Id: me' -H 'X-Ferry-App-Owner-Id: me' http://localhost:3000/`(两个 ID 相同表示负责人)。
 - 页面可以直接在 `server.ts` 里拼 HTML(记得用 `escapeHtml` 转义用户输入),

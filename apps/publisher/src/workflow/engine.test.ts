@@ -653,6 +653,8 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       const app = await setupResult.store.getApp("ledger");
       return setupResult.adapters.platform.env.get(app!.platform.appId!) ?? {};
     };
+    /** Ferry 每次都注入的:应用发钉钉通知的地址和令牌(任务 3.17) */
+    const FERRY_ENV = { FERRY_NOTIFY_URL: "https://ledger.apps.test/__ferry/notify", FERRY_APP_TOKEN: expect.stringMatching(/^ferry_app_/) };
 
     it("控制台上配置的密钥在发布时注入环境变量;列表只有名称和时间,发布单和存储里都没有原文", async () => {
       const s = setup();
@@ -696,7 +698,7 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       // 全部删掉后再发布,环境变量里也一个不剩
       await s.service.deleteSecret(alice, "ledger", "LLM_API_KEY");
       await s.publish("v3");
-      expect(await envOf(s)).toEqual({ DATABASE_URL: expect.any(String), PORT: "3000" });
+      expect(await envOf(s)).toEqual({ DATABASE_URL: expect.any(String), PORT: "3000", ...FERRY_ENV });
     });
 
     it("发布时每个应用只写一次环境变量;只保留 Ferry 自己的变量,不靠记录上次写了哪些", async () => {
@@ -710,7 +712,7 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       s.adapters.platform.env.set(appId, { ...s.adapters.platform.env.get(appId), LEFTOVER: "x" });
       await s.service.deleteSecret(alice, "ledger", "LLM_API_KEY");
       await s.publish("v2");
-      expect(await envOf(s)).toEqual({ DATABASE_URL: expect.any(String), PORT: "3000" });
+      expect(await envOf(s)).toEqual({ DATABASE_URL: expect.any(String), PORT: "3000", ...FERRY_ENV });
     });
 
     it("回滚时也注入控制台上现在的密钥", async () => {
@@ -723,7 +725,22 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       await s.service.settle(started.releaseId);
 
       expect((await s.service.status(alice, started.releaseId)).state).toBe("LIVE");
-      expect(await envOf(s)).toEqual({ DATABASE_URL: expect.any(String), PORT: "3000", LLM_API_KEY: "added-after-v2" });
+      expect(await envOf(s)).toEqual({ DATABASE_URL: expect.any(String), PORT: "3000", LLM_API_KEY: "added-after-v2", ...FERRY_ENV });
+    });
+
+    it("应用令牌每次发布、回滚都一样;应用删除后同名重建就换了", async () => {
+      const s = setup();
+      await s.publish("v1");
+      const first = (await envOf(s)).FERRY_APP_TOKEN;
+      await s.publish("v2");
+      await s.service.rollback(alice, "ledger").then((r) => s.service.settle(r.releaseId));
+      expect((await envOf(s)).FERRY_APP_TOKEN).toBe(first);
+      const app = (await s.store.getApp("ledger"))!;
+      const box = new SecretBox("b".repeat(32));
+      expect(box.appTokenMatches(app, box.appToken(app))).toBe(true);
+      expect(box.appTokenMatches({ ...app, createdAt: new Date(app.createdAt.getTime() + 1) }, box.appToken(app))).toBe(false);
+      expect(box.appTokenMatches({ ...app, name: "other" }, box.appToken(app))).toBe(false);
+      expect(new SecretBox("c".repeat(32)).appTokenMatches(app, box.appToken(app))).toBe(false);
     });
 
     it("名称不能和 Ferry 注入的变量重名,格式和值要合法;只有负责人能管理", async () => {

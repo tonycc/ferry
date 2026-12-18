@@ -6,8 +6,14 @@ import { NOTICE_KIND_GROUPS } from "../notifications";
 
 /** 消息通知(任务 3.12):每种通知都在控制台铃铛里;管理员选择哪些同时推送到钉钉 */
 type Kind = NotificationItem["kind"];
+interface AppNotify {
+  enabled: boolean;
+  dailyLimit: number;
+}
 interface SettingsView {
   pushKinds: Kind[];
+  /** 应用发钉钉通知(任务 3.17) */
+  appNotify: AppNotify;
   dingtalkReady: boolean;
 }
 
@@ -15,6 +21,8 @@ const settings = ref<SettingsView>();
 const pushKinds = ref<Kind[]>([]);
 const loading = ref(true);
 const saving = ref(false);
+const appNotify = ref<AppNotify>({ enabled: true, dailyLimit: 500 });
+const savingApp = ref(false);
 const forbidden = ref(false);
 
 const rows = NOTICE_KIND_GROUPS.flatMap((g) => g.kinds.map(([kind, name]) => ({ kind, name, recipient: g.label })));
@@ -23,9 +31,15 @@ const changed = computed(() => {
   return pushKinds.value.length !== saved.length || pushKinds.value.some((k) => !saved.includes(k));
 });
 
+const appChanged = computed(() => {
+  const saved = settings.value?.appNotify;
+  return !!saved && (saved.enabled !== appNotify.value.enabled || saved.dailyLimit !== appNotify.value.dailyLimit);
+});
+
 function apply(view: SettingsView) {
   settings.value = view;
   pushKinds.value = [...view.pushKinds];
+  appNotify.value = { ...view.appNotify };
 }
 
 async function load() {
@@ -59,12 +73,29 @@ function toggle(kind: Kind, on: boolean) {
 async function save() {
   saving.value = true;
   try {
-    apply(await api.post<SettingsView>("/api/admin/notification-settings", { pushKinds: pushKinds.value }));
+    // 只更新这个面板:另一个面板里没保存的改动留着
+    const view = await api.post<SettingsView>("/api/admin/notification-settings", { pushKinds: pushKinds.value });
+    settings.value = { ...view, appNotify: settings.value?.appNotify ?? view.appNotify };
+    pushKinds.value = [...view.pushKinds];
     ElMessage.success("已保存");
   } catch (err) {
     ElMessage.error((err as Error).message);
   } finally {
     saving.value = false;
+  }
+}
+
+async function saveAppNotify() {
+  savingApp.value = true;
+  try {
+    const view = await api.post<SettingsView>("/api/admin/notification-settings", { appNotify: appNotify.value });
+    settings.value = { ...view, pushKinds: settings.value?.pushKinds ?? view.pushKinds };
+    appNotify.value = { ...view.appNotify };
+    ElMessage.success("已保存");
+  } catch (err) {
+    ElMessage.error((err as Error).message);
+  } finally {
+    savingApp.value = false;
   }
 }
 
@@ -95,10 +126,28 @@ onMounted(() => void load());
         </el-table-column>
       </el-table>
     </div>
+    <div v-if="!forbidden" v-loading="loading" class="content-panel">
+      <div class="panel-toolbar">
+        <div class="panel-title">应用发送的通知</div>
+        <el-button type="primary" :loading="savingApp" :disabled="!appChanged" @click="saveAppNotify">保存</el-button>
+      </div>
+      <el-form label-width="160px" class="app-notify">
+        <el-form-item label="允许应用发钉钉通知">
+          <el-switch v-model="appNotify.enabled" />
+        </el-form-item>
+        <el-form-item label="每个应用 24 小时上限">
+          <el-input-number v-model="appNotify.dailyLimit" :min="1" :max="100000" :step="100" :disabled="!appNotify.enabled" />
+          <span class="unit">人次</span>
+        </el-form-item>
+      </el-form>
+    </div>
   </section>
 </template>
 
 <style scoped>
 .gap { margin-bottom: 12px; }
 .always { color: var(--color-text-muted); font-size: 12px; }
+.content-panel + .content-panel { margin-top: 16px; }
+.app-notify { padding: 8px 0; }
+.unit { margin-left: 8px; color: var(--color-text-muted); }
 </style>

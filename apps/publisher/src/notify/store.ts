@@ -68,7 +68,19 @@ export interface NotificationRecord extends AlertNotice {
 export interface NotificationSettingsRecord {
   /** 推送到钉钉的通知类型;没选过时为 undefined,用 DEFAULT_PUSH_KINDS */
   pushKinds?: string[];
+  /** 平台管理员关掉了应用发钉钉通知(任务 3.17) */
+  appNotifyOff?: boolean;
+  /** 每个应用 24 小时内最多发给多少人次;没设过时用 DEFAULT_APP_DAILY_LIMIT */
+  appDailyLimit?: number;
   updatedAt: Date;
+}
+
+/** 应用发钉钉通知的一次调用:只记人数,不存正文和收件人 */
+export interface AppNotifyLogEntry {
+  at: Date;
+  appName: string;
+  requested: number;
+  sent: number;
 }
 
 export interface NotificationQuery {
@@ -99,6 +111,10 @@ export interface NotificationStore {
   prune(before: Date): Promise<number>;
   getSettings(): Promise<NotificationSettingsRecord | undefined>;
   saveSettings(record: NotificationSettingsRecord): Promise<void>;
+  /** 应用发钉钉通知的记录(任务 3.17) */
+  addAppNotifyLog(entry: AppNotifyLogEntry): Promise<void>;
+  /** 这个应用 since 之后发出的人数合计 */
+  appNotifySent(appName: string, since: Date): Promise<number>;
 }
 
 interface Row {
@@ -118,6 +134,15 @@ export class MemoryNotificationStore implements NotificationStore {
   private rows: Row[] = [];
   private nextId = 1;
   private settings: NotificationSettingsRecord | undefined;
+  private appLog: AppNotifyLogEntry[] = [];
+
+  async addAppNotifyLog(entry: AppNotifyLogEntry) {
+    this.appLog.push({ ...entry });
+  }
+
+  async appNotifySent(appName: string, since: Date) {
+    return this.appLog.filter((e) => e.appName === appName && e.at >= since).reduce((n, e) => n + e.sent, 0);
+  }
 
   async getSettings() {
     return this.settings && structuredClone(this.settings);
@@ -219,6 +244,8 @@ export class MemoryNotificationStore implements NotificationStore {
     );
     const removed = this.rows.length - keep.length;
     this.rows = keep;
+    // 应用发通知的记录到期就删(不算进返回的条数)
+    this.appLog = this.appLog.filter((e) => e.at >= before);
     return removed;
   }
 }
