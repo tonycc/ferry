@@ -24,6 +24,21 @@ export const NOTICE_KINDS = [
 ] as const;
 export type NoticeKind = (typeof NOTICE_KINDS)[number];
 
+/**
+ * 默认推送到钉钉的类型(管理员没在“钉钉”页选过时):别人对你的应用做了什么、平台告警。
+ * 发布结果、自己下线是用户自己在 agent 里发起的,当场就知道
+ */
+export const DEFAULT_PUSH_KINDS: readonly NoticeKind[] = [
+  "app.visibility",
+  "app.disabled",
+  "app.enabled",
+  "app.deleted",
+  "app.transfer_in",
+  "app.transfer_out",
+  "alert",
+  "alert.company",
+];
+
 export interface Notice {
   kind: NoticeKind;
   message: string;

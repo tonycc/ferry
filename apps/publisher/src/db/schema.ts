@@ -354,6 +354,8 @@ export const dingtalkSettings = pgTable(
     syncMinutes: integer("sync_minutes").notNull().default(60),
     /** 发工作通知用的应用 AgentId;没填时不推送 */
     agentId: text("agent_id"),
+    /** 推送到钉钉的通知类型;为空时用默认的 */
+    pushKinds: jsonb("push_kinds").$type<string[]>(),
     previewedVersion: integer("previewed_version"),
     previewedAt: timestamp("previewed_at", { withTimezone: true }),
     updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),

@@ -70,10 +70,9 @@ const openAlert = (n: NotificationItem) => n.alert && !n.resolvedAt;
 <template>
   <el-popover v-model:visible="open" trigger="click" placement="bottom-end" :width="380" popper-class="notification-popper" @show="load()">
     <template #reference>
-      <button type="button" class="icon-button bell" :aria-label="`通知,${notificationSummary.unread} 条未读`">
-        <el-badge :value="notificationSummary.unread" :max="99" :hidden="notificationSummary.unread === 0">
-          <el-icon :size="18"><Bell /></el-icon>
-        </el-badge>
+      <button type="button" class="bell" :class="{ open }" :aria-label="`通知,${notificationSummary.unread} 条未读`">
+        <el-icon :size="17"><Bell /></el-icon>
+        <span v-if="notificationSummary.unread > 0" class="bell-count">{{ notificationSummary.unread > 99 ? "99+" : notificationSummary.unread }}</span>
       </button>
     </template>
 
@@ -112,7 +111,45 @@ const openAlert = (n: NotificationItem) => n.alert && !n.resolvedAt;
 </template>
 
 <style scoped>
-.bell :deep(.el-badge__content) { top: 2px; }
+/* 和顶栏的快速跳转按钮同高、同样的边框 */
+.bell {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 34px;
+  height: 34px;
+  padding: 0;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-bg-page);
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.bell:hover,
+.bell.open {
+  border-color: var(--color-brand-border);
+  background: #fff;
+  color: var(--color-brand);
+}
+.bell-count {
+  position: absolute;
+  top: -6px;
+  right: -7px;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border: 2px solid #fff;
+  border-radius: 999px;
+  background: #EF4444;
+  color: #fff;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 13px;
+  text-align: center;
+  box-sizing: border-box;
+}
 .panel-head {
   display: flex;
   align-items: center;
