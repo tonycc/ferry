@@ -327,7 +327,12 @@ export class Engine {
     release.url = `${this.config.appsUrlScheme ?? "https"}://${app.host}`;
     await this.transition(release, "LIVE");
     await this.recordFinish(release);
-    await this.adapters.notifier.notify(release.ownerId, `应用 ${app.name} 已发布: ${release.url}`);
+    await this.adapters.notifier.notify(release.ownerId, {
+      kind: "release.live",
+      message: `应用 ${app.name} 已${release.kind === "rollback" ? "回滚" : "发布"}: ${release.url}`,
+      appName: app.name,
+      releaseId: release.id,
+    });
   }
 
   /** 首次上线:app.yaml 里写的可见范围比“仅自己”大时,生成确认单等负责人确认。生成不了不影响上线,agent 可以用 set_visibility 发起 */
@@ -380,7 +385,12 @@ export class Engine {
     await this.alert(release, failure, capped);
     if (next === "FAILED") {
       const action = release.kind === "rollback" ? "回滚" : "发布";
-      await this.adapters.notifier.notify(release.ownerId, `应用 ${release.appName} ${action}失败: ${failure.message}`);
+      await this.adapters.notifier.notify(release.ownerId, {
+        kind: "release.failed",
+        message: `应用 ${release.appName} ${action}失败: ${failure.message}`,
+        appName: release.appName,
+        releaseId: release.id,
+      });
     }
   }
 
@@ -398,14 +408,15 @@ export class Engine {
     if (!alerted) return;
     const owner = (await this.adapters.directory.nameOf(release.ownerId)) ?? release.ownerId;
     const about = `应用 ${release.appName}(负责人 ${owner})`;
+    const ref = { appName: release.appName, releaseId: release.id };
     if (capped) {
-      await alerts.send(`${about}连续 ${this.config.maxFixAttempts} 次发布失败,已不再让 agent 自动重试。最近一次:${reason}`);
+      await alerts.send(`${about}连续 ${this.config.maxFixAttempts} 次发布失败,已不再让 agent 自动重试。最近一次:${reason}`, ref);
     } else if (failure.type === "backup_failed") {
-      await alerts.send(`${about}迁移前备份数据库失败,${action}已停止。${failure.message}。错误:${failure.logs ?? ""}`);
+      await alerts.send(`${about}迁移前备份数据库失败,${action}已停止。${failure.message}。错误:${failure.logs ?? ""}`, ref);
     } else if (failure.type === "rollback_failed") {
-      await alerts.send(`${about}新版本不可用,恢复上一版本也失败了,应用可能无法访问。${failure.message}`);
+      await alerts.send(`${about}新版本不可用,恢复上一版本也失败了,应用可能无法访问。${failure.message}`, ref);
     } else if (failure.type === "platform_error" || failure.type === "internal_error") {
-      await alerts.throttled(failure.type, `${about}${action}失败,原因是部署平台或 Ferry 出错:${reason}`, release.appName);
+      await alerts.throttled(failure.type, `${about}${action}失败,原因是部署平台或 Ferry 出错:${reason}`, release.appName, release.appName);
     }
   }
 

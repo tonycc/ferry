@@ -26,7 +26,10 @@ import { createIdentity } from "./identity";
 import { AuthService } from "./auth/service";
 import { MemoryAuthStore, type AuthStore } from "./auth/store";
 import { PostgresAuthStore } from "./db/postgres-auth-store";
-import { LogNotifier, UnconfiguredNotifier } from "./adapters/log-notifier";
+import { LogNotifier } from "./adapters/log-notifier";
+import { NotificationCenter } from "./notify/center";
+import { MemoryNotificationStore, type NotificationStore } from "./notify/store";
+import { PostgresNotificationStore } from "./db/postgres-notification-store";
 import { consoleUrlOf, PublisherService } from "./service";
 import { Engine } from "./workflow/engine";
 import { openDatabase, PostgresStore } from "./db/postgres-store";
@@ -76,6 +79,7 @@ let authStore: AuthStore = new MemoryAuthStore();
 let auditStore: AuditStore = new MemoryAuditStore();
 let setupStore: SetupStore = new MemorySetupStore();
 let dingtalkStore: DingTalkSettingsStore = new MemoryDingTalkSettingsStore();
+let notificationStore: NotificationStore = new MemoryNotificationStore();
 if (config.DATABASE_URL) {
   // 启动时自动执行尚未执行的数据库迁移
   const database = await openDatabase(config.DATABASE_URL);
@@ -85,6 +89,7 @@ if (config.DATABASE_URL) {
   auditStore = new PostgresAuditStore(database.db);
   setupStore = new PostgresSetupStore(database.db);
   dingtalkStore = new PostgresDingTalkSettingsStore(database.db);
+  notificationStore = new PostgresNotificationStore(database.db);
 } else {
   notices.warn("未设置 DATABASE_URL:内存存储,重启后数据丢失", "未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
   store = new MemoryStore();
@@ -114,11 +119,18 @@ if (instance.initialized) {
 
 // 组织架构:权限判定读内存里的这一份,由 Organization 从数据库读出(人员和部门由管理员在控制台维护)
 const directory = new MemoryDirectory();
+// 审计日志(任务 3.3):操作人的姓名在记录时从组织架构查好存下来
+const audit = new AuditLog(auditStore, directory);
+// 通知和告警(任务 3.12):存进数据库在控制台里看(站内通知);NOTIFY_VIA=log 时另外写进服务日志
+const notifications = new NotificationCenter(notificationStore, config.NOTIFY_VIA === "log" ? [new LogNotifier()] : [], {
+  audit,
+  nameOf: (id) => directory.nameOf(id),
+});
 const adapters: Adapters = {
   ...createFakeAdapters(),
   archives: new FsArchiveStore(config.ARCHIVE_DIR),
   directory,
-  notifier: config.NOTIFY_VIA === "log" ? new LogNotifier() : new UnconfiguredNotifier(),
+  notifier: notifications,
 };
 let scannerStatus = "关闭(SECRET_SCAN=off)";
 if (config.SECRET_SCAN === "gitleaks") {
@@ -131,10 +143,6 @@ if (config.SECRET_SCAN === "gitleaks") {
   adapters.scanner = scanner;
 } else {
   notices.warn("SECRET_SCAN=off:发布前不扫描密钥", "SECRET_SCAN=off:发布前不扫描密钥,只能用于临时试用");
-}
-// 一期没有对外发通知的渠道:给负责人的通知和给管理员的告警都只写进服务日志
-if (config.NOTIFY_VIA !== "log") {
-  notices.warn("未设置 NOTIFY_VIA:通知和告警不会记录", "未设置 NOTIFY_VIA:给负责人的通知和给管理员的告警都不会记录内容;设 NOTIFY_VIA=log 写进服务日志");
 }
 if (config.FERRY_PLATFORM === "dokploy") {
   if (!config.DOKPLOY_URL || !config.DOKPLOY_API_KEY) {
@@ -191,8 +199,6 @@ if (instance.initialized && localOnlyUpload && !pretty) {
   );
 }
 
-// 审计日志(任务 3.3):操作人的姓名在记录时从组织架构查好存下来
-const audit = new AuditLog(auditStore, directory);
 const templates = new TemplateLibrary();
 const engine = new Engine(store, adapters, {
   maxFixAttempts: config.MAX_FIX_ATTEMPTS,
@@ -215,6 +221,7 @@ const service = new PublisherService(store, engine, adapters, {
   secretBox,
   audit,
   access,
+  alerts,
 });
 
 const publicUrl = new URL(ferryUrl);
@@ -340,6 +347,7 @@ const server = buildServer(service, identity, {
   certificates,
   updates,
   analytics: new AnalyticsService(store, directory),
+  notifications,
   version: runtimeVersion.version,
   maxArchiveBytes: config.MAX_ARCHIVE_MB * 1024 * 1024,
   gateway,
@@ -499,6 +507,7 @@ const runMaintenanceGc = (scheduleMinAgeMs: number): Promise<void> => {
     setupService.pruneExpiredSessions().catch((err: Error) => server.log.error(`清理过期向导会话失败: ${err.message}`)),
     service.pruneExpiredUploads().catch((err: Error) => server.log.error(`清理过期上传凭据失败: ${err.message}`)),
     access.prune().catch((err: Error) => server.log.error(`清理过期访问记录失败: ${err.message}`)),
+    notifications.prune().catch((err: Error) => server.log.error(`清理过期通知失败: ${err.message}`)),
     config.FERRY_PLATFORM === "dokploy" && (instance.initialized || instance.switched)
       ? adapters.platform
           .cleanupServerSchedules({ minAgeMs: scheduleMinAgeMs })
@@ -538,7 +547,7 @@ if (pretty) {
         gateway: gatewayReady === undefined ? undefined : gatewayReady ? "ready" : "retrying",
         gatewayIssue: gatewayReady ? gatewayIssue : undefined,
         scanner: scannerStatus,
-        notifier: config.NOTIFY_VIA === "log" ? "写进服务日志" : "不记录(未设置 NOTIFY_VIA)",
+        notifier: config.NOTIFY_VIA === "log" ? "控制台站内通知,另写进服务日志" : "控制台站内通知",
         resumed: resumed.length,
         warnings: notices.warnings.map((w) => w.summary),
       },

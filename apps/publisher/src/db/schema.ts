@@ -364,3 +364,39 @@ export const setupSessions = pgTable("setup_sessions", {
   tokenHash: text("token_hash").primaryKey(),
   expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
 });
+
+/**
+ * 站内通知(任务 3.12,见 notify/store.ts):recipient_id 为空的是告警,发给全体平台管理员,只存一份。
+ * 通知的已读时间在 read_at;告警各管理员的已读时间在 notification_reads
+ */
+export const notifications = pgTable(
+  "notifications",
+  {
+    id: bigint("id", { mode: "number" }).primaryKey().generatedAlwaysAsIdentity(),
+    at: timestamp("at", { withTimezone: true }).notNull(),
+    recipientId: text("recipient_id"),
+    kind: text("kind").notNull(),
+    message: text("message").notNull(),
+    appName: text("app_name"),
+    releaseId: text("release_id"),
+    /** 后台任务的告警:任务恢复正常时按它自动处理 */
+    alertKey: text("alert_key"),
+    readAt: timestamp("read_at", { withTimezone: true }),
+    resolvedAt: timestamp("resolved_at", { withTimezone: true }),
+    resolvedBy: text("resolved_by"),
+    resolvedNote: text("resolved_note"),
+  },
+  (t) => [index("notifications_recipient_idx").on(t.recipientId, t.id), index("notifications_alert_key_idx").on(t.alertKey)],
+);
+
+export const notificationReads = pgTable(
+  "notification_reads",
+  {
+    notificationId: bigint("notification_id", { mode: "number" })
+      .notNull()
+      .references(() => notifications.id, { onDelete: "cascade" }),
+    userId: text("user_id").notNull(),
+    readAt: timestamp("read_at", { withTimezone: true }).notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.notificationId, t.userId] })],
+);

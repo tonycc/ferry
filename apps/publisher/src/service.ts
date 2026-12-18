@@ -25,6 +25,7 @@ import type { AppRecord, AppVisibility, Audience, ExpectedApp, ReleaseError, Rel
 import { MAX_SECRETS_PER_APP, validateSecretName, validateSecretValue, type SecretBox } from "./secrets";
 import { memoryAuditLog, type AuditLog } from "./audit/log";
 import type { AccessLog } from "./access/log";
+import type { Alerts } from "./alerts";
 import type { AuditAction } from "./audit/store";
 
 export interface ServiceConfig {
@@ -47,6 +48,8 @@ export interface ServiceConfig {
   audit?: AuditLog;
   /** 访问记录(任务 2.14):管理页显示最近访问时间,删除应用时丢掉它还没写库的记录 */
   access?: Pick<AccessLog, "lastAccess" | "forget">;
+  /** 给平台管理员的告警(应用改为全公司可见时用);不传时不告警 */
+  alerts?: Pick<Alerts, "send">;
   now?: () => Date;
 }
 
@@ -716,8 +719,23 @@ export class PublisherService {
         const name = (await this.adapters.directory.nameOf(user.id)) ?? user.id;
         const who = byAdmin ? `管理员 ${name}` : `${name}(你的上级)`;
         await this.adapters.notifier
-          .notify(app.ownerId, `${who}把应用 ${app.name} 的可见范围改为了 ${VISIBILITY_TEXT[visibility]}`)
+          .notify(app.ownerId, {
+            kind: "app.visibility",
+            message: `${who}把应用 ${app.name} 的可见范围改为了 ${VISIBILITY_TEXT[visibility]}`,
+            appName: app.name,
+          })
           .catch((err) => console.error(`通知应用 ${app.name} 的负责人时出错`, err));
+      }
+      // 没有审批,员工可以直接把应用开放给全公司:告诉管理员(产品设计方案第 8 节风险表)
+      if (visibility === "company" && from !== "company") {
+        const name = (await this.adapters.directory.nameOf(user.id)) ?? user.id;
+        const owner = (await this.adapters.directory.nameOf(app.ownerId)) ?? app.ownerId;
+        await this.config.alerts
+          ?.send(
+            `${name}把应用 ${app.name}(负责人 ${owner})改为了全公司可见`,
+            { kind: "alert.company", appName: app.name },
+          )
+          .catch((err) => console.error(`应用 ${app.name} 改为全公司可见,告警管理员时出错`, err));
       }
     }
     return this.toMyAppView(user, app);
@@ -923,7 +941,11 @@ export class PublisherService {
       app.platform = { ...app.platform, appId: undefined, domainAttached: false };
       app.liveVersion = undefined;
       await this.store.saveApp(app);
-      await this.adapters.notifier.notify(app.ownerId, `应用 ${app.name} 已下线,数据已保留,重新发布即可恢复`);
+      await this.adapters.notifier.notify(app.ownerId, {
+        kind: "app.unpublished",
+        message: `应用 ${app.name} 已下线,数据已保留,重新发布即可恢复`,
+        appName: app.name,
+      });
       return toAppView(app, this.appUrl(app.host));
     } finally {
       this.unpublishing.delete(appName);
@@ -1097,10 +1119,11 @@ export class PublisherService {
     await this.store.setAppDisabled(app.name, { by: admin.id, at: new Date(), reason });
     await this.audit.record(admin.id, "app.disable", app, reason ? { reason } : {});
     if (app.platform.appId) await this.adapters.platform.stopApp(app.platform.appId);
-    await this.adapters.notifier.notify(
-      app.ownerId,
-      `应用 ${app.name} 已被管理员停用${reason ? `,原因: ${reason}` : ""}`,
-    );
+    await this.adapters.notifier.notify(app.ownerId, {
+      kind: "app.disabled",
+      message: `应用 ${app.name} 已被管理员停用${reason ? `,原因: ${reason}` : ""}`,
+      appName: app.name,
+    });
   }
 
   /**
@@ -1171,7 +1194,7 @@ export class PublisherService {
       this.config.access?.forget(app.name);
       // 删除已经完成,通知发不出去不影响结果,只记日志
       await this.adapters.notifier
-        .notify(app.ownerId, `应用 ${app.name} 已被管理员删除,数据已清除,应用名已释放`)
+        .notify(app.ownerId, { kind: "app.deleted", message: `应用 ${app.name} 已被管理员删除,数据已清除,应用名已释放`, appName: app.name })
         .catch((err: unknown) => console.error(`应用 ${app.name} 已删除,但通知负责人失败:`, err));
     } finally {
       this.deleting.delete(appName);
@@ -1288,11 +1311,15 @@ export class PublisherService {
     const why = reason ? `,原因: ${reason}` : "";
     const { notifier } = this.adapters;
     await notifier
-      .notify(to, `${by}把应用 ${app.name} 转交给了你,你现在是它的负责人${why}。修改前先让 Agent 用 download_app 下载在线版本的代码`)
+      .notify(to, {
+        kind: "app.transfer_in",
+        message: `${by}把应用 ${app.name} 转交给了你,你现在是它的负责人${why}。修改前先让 Agent 用 download_app 下载在线版本的代码`,
+        appName: app.name,
+      })
       .catch((err) => console.error(`通知应用 ${app.name} 的新负责人时出错`, err));
     if (byAdmin && (await directory.isActive(app.ownerId))) {
       await notifier
-        .notify(app.ownerId, `${by}把你负责的应用 ${app.name} 转交给了 ${toName}${why}`)
+        .notify(app.ownerId, { kind: "app.transfer_out", message: `${by}把你负责的应用 ${app.name} 转交给了 ${toName}${why}`, appName: app.name })
         .catch((err) => console.error(`通知应用 ${app.name} 的原负责人时出错`, err));
     }
     return { name: app.name, ownerId: to, ownerName: toName };
@@ -1426,7 +1453,7 @@ export class PublisherService {
     await this.store.setAppDisabled(app.name, undefined);
     await this.audit.record(admin.id, "app.enable", app);
     if (app.platform.appId && app.liveVersion) await this.adapters.platform.startApp(app.platform.appId);
-    await this.adapters.notifier.notify(app.ownerId, `应用 ${app.name} 已恢复`);
+    await this.adapters.notifier.notify(app.ownerId, { kind: "app.enabled", message: `应用 ${app.name} 已恢复`, appName: app.name });
   }
 
   async getLogs(user: User, appName: string, lines = 200): Promise<string> {

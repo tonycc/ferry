@@ -26,7 +26,7 @@ function setup(options: { self?: boolean } = {}) {
       return apps;
     },
     self: options.self ? { container: "ferryc0ntainer", archiveDir: "/data/archives" } : undefined,
-    alerts: new Alerts({ notify: async () => {} }, ["admin"], { log: (m) => alerts.push(m) }),
+    alerts: new Alerts({ notify: async () => {}, alert: async () => {} }, ["admin"], { log: (m) => alerts.push(m) }),
     log: { info: (m) => logs.push(m), error: (m) => logs.push(m) },
     keepDays: 14,
     minFreeBytes: 5 * GB,
