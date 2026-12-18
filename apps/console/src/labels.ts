@@ -1,4 +1,5 @@
 import type { AppView, AuditAction, AuditEvent, ReleaseState, Visibility } from "./api";
+import { NOTICE_KIND_GROUPS } from "./notifications";
 
 export const VISIBILITY: Record<Visibility, string> = {
   self: "仅自己",
@@ -43,6 +44,12 @@ export function appStatKey(app: AppView): "live" | "pending" | "offline" | "disa
   if (app.unpublished) return "offline";
   if (app.live) return "live";
   return "pending";
+}
+
+/** 通知类型的名称(审计详情用) */
+export function noticeKindName(kind: string): string {
+  for (const group of NOTICE_KIND_GROUPS) for (const [k, name] of group.kinds) if (k === kind) return name;
+  return kind;
 }
 
 export const time = (iso?: string) => (iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—");
@@ -261,6 +268,11 @@ export function auditDetail(e: AuditEvent): string {
           return `同步周期改为 ${String(d.syncMinutes)} 分钟`;
         case "clear":
           return `清除了页面上的配置${key}${d.fallbackToEnv ? ",改用服务配置里的凭据" : ""}`;
+        case "push": {
+          const names = (list: unknown) => (Array.isArray(list) ? list.map((k) => noticeKindName(String(k))).join("、") : "");
+          const parts = [names(d.added) && `开启推送:${names(d.added)}`, names(d.removed) && `关闭推送:${names(d.removed)}`].filter(Boolean);
+          return `钉钉工作通知${parts.length ? "," + parts.join(";") : ""}`;
+        }
         default:
           return "";
       }

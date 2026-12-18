@@ -6,6 +6,7 @@ import type { MergeReport } from "../org/dingtalk";
 import type { DingTalkSync } from "../org/dingtalk-sync";
 import type { Organization } from "../org/service";
 import type { SecretBox } from "../secrets";
+import { DEFAULT_PUSH_KINDS, NOTICE_KINDS, type NoticeKind } from "../notify/store";
 import type { DingTalkSettingsRecord, DingTalkSettingsStore } from "./store";
 
 /**
@@ -62,6 +63,8 @@ export interface DingTalkSettingsView {
   syncMinutes: number;
   /** 发工作通知用的 AgentId;没有时不推送 */
   agentId: string | null;
+  /** 推送到钉钉的通知类型 */
+  pushKinds: NoticeKind[];
   /** 能否在页面上保存凭据(要 SECRETS_KEY) */
   canSave: boolean;
   /** 环境变量里有凭据:页面上清除配置后会改用它 */
@@ -178,6 +181,7 @@ export class DingTalkSettings {
       enabled: this.syncEnabled(),
       syncMinutes: this.syncMinutes(),
       agentId: this.agentId() ?? null,
+      pushKinds: [...this.pushKinds()],
       canSave: !!this.options.box,
       envConfigured: this.envConfigured,
       previewedAt: this.previewValid() ? this.record!.previewedAt!.toISOString() : null,
@@ -204,6 +208,8 @@ export class DingTalkSettings {
       syncMinutes: previous?.syncMinutes ?? this.options.env.syncMinutes,
       // AgentId 属于某个钉钉应用:换成别的应用的凭据时不再沿用
       ...(previous?.agentId && previous.appKey === appKey ? { agentId: previous.agentId } : {}),
+      // 推送哪些类型和用哪个钉钉应用无关,照常沿用
+      ...(previous?.pushKinds ? { pushKinds: previous.pushKinds } : {}),
       updatedAt: this.now(),
     };
     await this.options.store.save(record);
@@ -309,6 +315,28 @@ export class DingTalkSettings {
     if ((record.agentId ?? "") === agentId) return;
     const patch: Partial<DingTalkSettingsRecord> = { agentId: agentId || undefined };
     await this.update(actorId, patch, { change: "agent", ...(agentId ? { agentId } : {}) });
+  }
+
+  /** 推送到钉钉的通知类型:页面上选的,没选过时用默认的 */
+  pushKinds(): readonly NoticeKind[] {
+    const saved = this.record?.pushKinds;
+    if (!saved) return DEFAULT_PUSH_KINDS;
+    return NOTICE_KINDS.filter((k) => saved.includes(k));
+  }
+
+  /** 选择推送哪些类型;可以一个都不选(只在控制台里看) */
+  async setPushKinds(actorId: string, kinds: readonly string[]): Promise<void> {
+    const record = this.pageRecord();
+    const unknown = kinds.filter((k) => !(NOTICE_KINDS as readonly string[]).includes(k));
+    if (unknown.length > 0) throw new UserError("invalid_input", `没有这种通知类型:${unknown.join("、")}`);
+    const next = NOTICE_KINDS.filter((k) => kinds.includes(k));
+    const current = this.pushKinds();
+    if (next.length === current.length && next.every((k) => current.includes(k))) return;
+    await this.update(actorId, { pushKinds: next }, {
+      change: "push",
+      added: next.filter((k) => !current.includes(k)),
+      removed: current.filter((k) => !next.includes(k)),
+    });
   }
 
   /**

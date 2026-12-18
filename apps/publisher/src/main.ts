@@ -279,7 +279,10 @@ await dingtalkSettings.init();
 {
   const settings = dingtalkSettings;
   notifications.addSender(
-    new DingTalkNotifier({ messenger: () => settings.messenger(), dingtalkIdOf: (id) => directory.dingtalkIdOf(id), consoleUrl: ferryUrl }),
+    new DingTalkNotifier({
+      messenger: () => settings.messenger(),
+      pushKinds: () => settings.pushKinds(),
+      dingtalkIdOf: (id) => directory.dingtalkIdOf(id), consoleUrl: ferryUrl }),
   );
 }
 if (instance.initialized) {

@@ -326,6 +326,22 @@ describe("钉钉工作通知", () => {
     expect(off.sent).toEqual([]);
   });
 
+  it("按管理员选的类型推送,每次发送前现取", async () => {
+    const sent: string[] = [];
+    let kinds: string[] = ["release.live"];
+    const notifier = new DingTalkNotifier({
+      messenger: () => ({ send: async (_ids, c) => void sent.push(c) }),
+      pushKinds: () => kinds as never,
+      dingtalkIdOf: () => "dt",
+    });
+    await notifier.notify(alice.id, { kind: "release.live", message: "已发布" });
+    await notifier.alert({ kind: "alert", message: "备份失败" }, [admin.id]);
+    kinds = ["alert"];
+    await notifier.notify(alice.id, { kind: "release.live", message: "又发布" });
+    await notifier.alert({ kind: "alert", message: "备份又失败" }, [admin.id]);
+    expect(sent.map((c) => c.split("\n")[0])).toEqual(["【Ferry】已发布", "【Ferry】告警:备份又失败"]);
+  });
+
   it("很长的内容截断到钉钉的长度限制以内", async () => {
     const { notifier, sent } = setup();
     await notifier.alert({ kind: "alert", message: "错".repeat(3000) }, [admin.id]);

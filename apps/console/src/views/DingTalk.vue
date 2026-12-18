@@ -4,6 +4,7 @@ import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, onMounted, reactive, ref } from "vue";
 import { api, ApiError, type DingTalkConnection, type DingTalkPreview, type DingTalkPreviewKey, type DingTalkSettingsView } from "../api";
 import StatusTag from "../components/StatusTag.vue";
+import { NOTICE_KIND_GROUPS } from "../notifications";
 import { relativeTime, time, type TagType } from "../labels";
 
 /**
@@ -13,13 +14,18 @@ import { relativeTime, time, type TagType } from "../labels";
 const settings = ref<DingTalkSettingsView>();
 const loading = ref(true);
 const forbidden = ref(false);
-const busy = ref<"save" | "test" | "preview" | "enable" | "pause" | "interval" | "clear" | "agent" | "notice">();
+const busy = ref<"save" | "test" | "preview" | "enable" | "pause" | "interval" | "clear" | "agent" | "notice" | "push">();
 
 const form = reactive({ appKey: "", appSecret: "" });
 const connection = ref<DingTalkConnection>();
 const preview = ref<DingTalkPreview>();
 const minutes = ref(60);
 const agentId = ref("");
+const pushKinds = ref<DingTalkSettingsView["pushKinds"]>([]);
+const pushChanged = computed(() => {
+  const saved = settings.value?.pushKinds ?? [];
+  return pushKinds.value.length !== saved.length || pushKinds.value.some((k) => !saved.includes(k));
+});
 const noticeResult = ref<{ ok: true } | { ok: false; error: string }>();
 
 const MODE: Record<DingTalkSettingsView["mode"], [TagType, string]> = {
@@ -70,6 +76,7 @@ async function load() {
     form.appKey = settings.value.appKey ?? "";
     minutes.value = settings.value.syncMinutes;
     agentId.value = settings.value.agentId ?? "";
+    pushKinds.value = [...settings.value.pushKinds];
   } catch (err) {
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     else ElMessage.error((err as Error).message);
@@ -166,6 +173,13 @@ async function saveAgent() {
   noticeResult.value = undefined;
 }
 
+async function savePush() {
+  const next = await act("push", () => api.post<DingTalkSettingsView>("/api/admin/dingtalk/push", { kinds: pushKinds.value }), "已保存推送内容");
+  if (!next) return;
+  settings.value = next;
+  pushKinds.value = [...next.pushKinds];
+}
+
 async function testNotice() {
   noticeResult.value = await act("notice", () => api.post<{ ok: true } | { ok: false; error: string }>("/api/admin/dingtalk/test-notice"));
 }
@@ -218,7 +232,7 @@ onMounted(() => void load());
         </div>
         <p class="panel-note">
           在钉钉开发者后台建企业内部应用，开通“通讯录部门信息读权限”“通讯录部门成员读权限”和“企业员工手机号信息”权限，
-          通讯录权限范围选全部员工。把应用的 Client ID 和 Client Secret 填在这里；Secret 加密保存，保存后不再显示。
+          通讯录权限范围选全部员工；要推送工作通知再开通“工作通知”权限。把应用的 Client ID 和 Client Secret 填在这里；Secret 加密保存，保存后不再显示。
         </p>
         <el-alert v-if="settings.mode === 'env'" type="info" :closable="false" show-icon class="gap">
           <template #title>
@@ -308,16 +322,24 @@ onMounted(() => void load());
           </div>
           <el-button :icon="Bell" :loading="busy === 'notice'" :disabled="!!busy || !settings.agentId" @click="testNotice">发测试通知给我</el-button>
         </div>
-        <p class="panel-note">
-          应用要开通“工作通知”权限。告警，以及应用被停用、恢复、删除、转交、被别人改可见范围，会同时以这个应用的名义推送到钉钉；
-          收件人是从钉钉同步来的人。
-        </p>
+        <p class="panel-note">下面勾选的通知会同时以这个钉钉应用的名义推送，收件人是从钉钉同步来的人；全部通知照常在控制台铃铛里能看到。</p>
         <div v-if="settings.mode === 'page'" class="interval-row">
           <span class="field-label">AgentId</span>
           <el-input v-model="agentId" maxlength="20" placeholder="应用详情页里的 AgentId，留空表示不推送" class="agent-input" />
           <el-button :disabled="!!busy || agentId.trim() === (settings.agentId ?? '')" :loading="busy === 'agent'" @click="saveAgent">保存</el-button>
         </div>
         <p v-else class="status-note">AgentId {{ settings.agentId ?? "未设置" }}（服务配置 DINGTALK_AGENT_ID）</p>
+        <div class="push-kinds">
+          <div v-for="group in NOTICE_KIND_GROUPS" :key="group.label" class="push-group">
+            <span class="field-label">{{ group.label }}</span>
+            <el-checkbox-group v-model="pushKinds" :disabled="settings.mode !== 'page'">
+              <el-checkbox v-for="[kind, name] in group.kinds" :key="kind" :value="kind">{{ name }}</el-checkbox>
+            </el-checkbox-group>
+          </div>
+          <div v-if="settings.mode === 'page'" class="push-actions">
+            <el-button :disabled="!!busy || !pushChanged" :loading="busy === 'push'" @click="savePush">保存推送内容</el-button>
+          </div>
+        </div>
         <template v-if="noticeResult">
           <el-alert v-if="noticeResult.ok" type="success" :closable="false" show-icon class="gap" title="已发出，到钉钉“工作通知”里查看" />
           <el-alert v-else type="error" :closable="false" show-icon class="gap" :title="`没有发出：${noticeResult.error}`" />
@@ -373,6 +395,10 @@ onMounted(() => void load());
 .cred-form { max-width: 560px; margin-top: 16px; }
 .interval-row { display: flex; align-items: center; gap: 10px; margin-top: 12px; }
 .agent-input { width: 300px; }
+.push-kinds { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--color-border); }
+.push-group { display: flex; align-items: baseline; gap: 14px; margin-bottom: 6px; }
+.push-group .field-label { flex-shrink: 0; width: 84px; }
+.push-actions { margin-top: 6px; padding-left: 98px; }
 .field-label { color: var(--color-text-secondary); font-size: 13px; }
 .stat-row { display: flex; gap: 12px; margin: 4px 0 12px; }
 .stat {
