@@ -154,7 +154,7 @@ describe("agent 接入", () => {
   it("平台强制托管模板 Dockerfile:不带、篡改或塞入变体条目都会被替换为官方模板 Dockerfile,且保留其他文件", async () => {
     const { service, adapters, templates } = setup();
     const expectedDockerfile = await templates.dockerfile("node-postgres");
-    expect(expectedDockerfile).toContain("FROM node:22-alpine");
+    expect(expectedDockerfile).toMatch(/^FROM node:22\.\d+\.\d+-alpine/m);
 
     // 1) 代码包不带 Dockerfile 时自动注入模板 Dockerfile,不报 notice
     const p1 = await service.prepareApp(alice, "expense");

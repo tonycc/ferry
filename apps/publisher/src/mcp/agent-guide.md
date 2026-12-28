@@ -115,6 +115,9 @@ Ferry 把员工做的网页应用发布到公司服务器上,给同事使用。�
 ## 发布流程
 
 0. 本机有 Node.js 时,先在应用目录里运行 `npm install && npm run build`(没有 build 脚本的用 `npx tsc --noEmit`),没有报错再发布。
+   `npm install` 会更新 `package-lock.json`(锁文件),把它一起打包:Ferry 按它安装依赖,以后重新发布、回滚装到的版本都一样。
+   依赖用 npm 管理,不要换成 pnpm、yarn(它们的锁文件 Ferry 不用)。不要手写或手改锁文件;本机没有 Node.js 时不用管它,
+   和 package.json 对不上时 Ferry 会按 package.json 安装,照样能构建。
 
 1. prepare_app(应用名):返回 version 和一次性的 uploadUrl(只能用一次,很快过期,过期了就重新调用 prepare_app)。
 2. 打包:进入应用目录,在里面打包,让 app.yaml 在 zip 的根目录;排除 node_modules、.git、.env 等:
@@ -136,6 +139,7 @@ Ferry 把员工做的网页应用发布到公司服务器上,给同事使用。�
   - scan_failed:代码包里有密钥,logs 列出了文件和行号。按 hint 删掉密钥,不要用编码、拆分等写法绕过扫描。
   - build_failed:构建镜像时出错,看 logs 末尾。常见:TypeScript 类型错误(logs 里有 文件(行,列): error TS…)、前端打包(vite build)报错、
     依赖名或版本号不存在、删掉了模板必需的文件或目录(package.json、tsconfig.json、migrations 或 public)。不要试图改 Dockerfile(平台会覆盖)。
+    logs 里有“package-lock.json 用不了”时,它本身不会让构建失败(Ferry 已改按 package.json 安装),先看它后面的报错;顺手按提示重新生成锁文件。
   - start_failed:构建成功,但应用一启动就退出。logs 是应用最后一次启动的输出,找退出前的报错。
     常见:源码入口不是 src/server.ts(导致没有生成 dist/server.js)、import 了没装的依赖、启动时查询了还不存在的表
     (迁移在启动之后才执行,把建表语句加进 migrations 解决不了,要让启动阶段不依赖这张表)。

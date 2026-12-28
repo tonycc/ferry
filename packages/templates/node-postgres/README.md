@@ -10,6 +10,7 @@ TypeScript(Node.js 标准库的 http 模块)加 PostgreSQL 的网页应用。适
 - `src/migrate.ts`:执行迁移的脚本,每次发布都会运行,一般不用改。
 - `migrations/`:数据库结构变更,按文件名顺序执行,每个文件只执行一次。改表结构时新增一个文件(如 `002_add_amount.sql`),不要改已经发布过的文件。
 - `package.json`:依赖。运行时用的写在 `dependencies`,只在编译时用的(类型定义等)写在 `devDependencies`,版本号要真实存在。
+- `package-lock.json`:依赖的确切版本,构建时按它安装。改了依赖后运行 `npm install` 会自动更新,不要手改;打包时要带上。
 - `tsconfig.json`:TypeScript 设置(严格模式),一般不用改。
 - `Dockerfile`:构建时运行 `package.json` 的 `build` 脚本(模板里是 `tsc`:类型检查并编译到 `dist/`),类型错误会让发布失败。由 Ferry 托管,改了也不生效。
 
@@ -22,7 +23,7 @@ npm install && npm run build
 ```
 
 没有报错再打包发布,类型错误(字段名写错、参数类型不对)和前端打包错误在这一步就能发现。
-打包时不要把 `node_modules` 和 `dist` 打进代码包。
+打包时带上 `package-lock.json`,不要把 `node_modules` 和 `dist` 打进代码包。
 
 ## 约定
 
@@ -72,7 +73,7 @@ npm install && npm run build
    ```
 
 2. `package.json` 的 `build` 改成 `"vite build && tsc"`。`vite`、插件和 `vue` / `react`、`react-dom` 等前端依赖
-   都写在 `devDependencies`:它们在构建时打包进页面,运行时用不到。`tsconfig.json` 不用改,它只编译 `src/`。
+   都写在 `devDependencies`:它们在构建时打包进页面,运行时用不到。改完运行 `npm install` 更新 `package-lock.json`。`tsconfig.json` 不用改,它只编译 `src/`。
    不打包、原样复制的文件(图标、图片等)放在 `web/public/`,但不要在里面建 `assets` 目录:它会和打包产物混在一起。
 3. 服务端仍是 `src/server.ts`,接口都放在 `/api/` 下(页面里调用时同样要带 `content-type: application/json`),
    删掉模板里返回 HTML 的 `/` 路由,在 `createServer` 的最后、`404` 之前加上返回页面的代码:

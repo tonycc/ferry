@@ -22,6 +22,15 @@ agent 为员工新建应用时,从这里的模板起步。模板定得越死,自
 改模板的 Dockerfile 时,把改之前的版本放进模板目录的 `.retired-dockerfiles/`:已上线应用的代码包里还是旧版,
 和这些一致时上传不会提示“自定义 Dockerfile 已忽略”。
 
+依赖和基础镜像都固定到确切版本,随 Ferry 发版更新:
+
+- 每个模板带 `package-lock.json`,构建时用 `npm ci` 按它安装。改了模板的 `package.json`,或者要更新依赖,在模板目录里运行
+  `npm update --package-lock-only`(用 npm 官方源,不要用镜像源:锁文件里会记下下载地址)。
+- 没有锁文件的老应用按 `package.json` 安装;锁文件用不了时(和 `package.json` 对不上、缺 Linux 用的依赖)去掉它再装,构建日志里有说明。
+- Dockerfile 里的基础镜像写到小版本(如 `node:22.24.0-alpine3.25`),要更新时改所有模板。
+
+改了 Dockerfile、依赖或基础镜像后运行 `bash scripts/check-template-builds.sh`(需要 Docker),它实际构建上面几种情况;CI 也会跑。
+
 目前的模板:
 
 - `node-postgres`:TypeScript 加 PostgreSQL,需要保存数据的网页应用。
