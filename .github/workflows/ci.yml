@@ -71,6 +71,17 @@ jobs:
           # 找不到 gitleaks 时让密钥扫描的测试失败,而不是跳过
           GITLEAKS_REQUIRED: "1"
 
+  # 用模板的 Dockerfile 实际构建几种代码包:有锁文件、没有锁文件、锁文件用不了(任务 5.2)
+  templates:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: bash scripts/check-template-builds.sh
+
   # Ferry 的部署镜像(任务 3.6)能构建出来,并且能启动
   image:
     runs-on: ubuntu-latest

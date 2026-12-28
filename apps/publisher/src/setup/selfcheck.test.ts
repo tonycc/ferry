@@ -67,7 +67,7 @@ describe("设置向导的自检", () => {
 
   it("发布失败:报出失败原因,不再检查网关,测试应用照样删掉", async () => {
     const { check, store, adapters, probed } = setup();
-    adapters.platform.failDeployMarkers.add("node:22-alpine");
+    adapters.platform.failDeployMarkers.add("npm ci");
     const { status } = await run(check);
     expect(status.result).toBe("failed");
     expect(status.steps.map((s) => s.state)).toEqual(["ok", "bad", "wait", "ok"]);
