@@ -1,6 +1,6 @@
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { Directory } from "../adapters/types";
-import { AppNotifier, AppNotifyError } from "../notify/app-notify";
+import { type AppNotifier, AppNotifyError } from "../notify/app-notify";
 import type { PublisherService } from "../service";
 import { type Gateway, NO_ACCESS } from "./gateway";
 
@@ -138,10 +138,8 @@ export function registerAppApi(app: FastifyInstance, deps: { service: PublisherS
       return reply.status(401).send({ error: "unauthenticated", message: "令牌不对:从环境变量 FERRY_APP_TOKEN 读取,放在 Authorization: Bearer 后面" });
     }
     if (target.disabled !== undefined) return reply.status(403).send({ error: "forbidden", message: "这个应用已被管理员停用" });
-    const input = AppNotifier.parse(req.body);
-    if (typeof input === "string") return reply.status(400).send({ error: "invalid_input", message: input });
     try {
-      return await notifier.send(target, input);
+      return await notifier.handle(target, req.body);
     } catch (err) {
       if (err instanceof AppNotifyError) return reply.status(err.status).send({ error: err.code, message: err.message });
       throw err;

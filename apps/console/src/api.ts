@@ -101,6 +101,7 @@ export interface NotificationItem {
     | "app.unpublished"
     | "app.disabled"
     | "app.enabled"
+    | "app.notify"
     | "app.deleted"
     | "app.transfer_in"
     | "app.transfer_out"
@@ -148,6 +149,19 @@ export interface AppDetail extends MyAppView {
   healthcheck?: string;
   database?: "none" | "postgres";
   releases: ReleaseSummary[];
+}
+
+/** 应用发钉钉通知的统计(任务 3.17) */
+export interface AppNotifyStats {
+  enabled: boolean;
+  /** 平台管理员在“消息通知”页的总开关 */
+  platformEnabled: boolean;
+  /** 最近 24 小时发出的人次 */
+  sentToday: number;
+  dailyLimit: number;
+  /** 最近 7 天 */
+  sentWeek: number;
+  failuresWeek: { reason: string; count: number }[];
 }
 
 /** 转交弹窗:现负责人和可以转给的在职同事 */
@@ -220,6 +234,8 @@ export type AuditAction =
   | "secret.delete"
   | "app.disable"
   | "app.enable"
+  | "app.notify_off"
+  | "app.notify_on"
   | "app.delete"
   | "app.transfer"
   | "app.download"

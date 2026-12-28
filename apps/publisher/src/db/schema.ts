@@ -23,6 +23,8 @@ export const apps = pgTable(
     liveVersion: text("live_version"),
     /** 被管理员停用时: { by, at, reason } */
     disabled: jsonb("disabled"),
+    /** 平台管理员关掉了这个应用发钉钉通知(任务 3.17) */
+    notifyOff: boolean("notify_off").notNull().default(false),
     /** 负责人下线的时间;为空表示未下线 */
     unpublishedAt: timestamp("unpublished_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
@@ -432,4 +434,20 @@ export const appNotifyLog = pgTable(
     sent: integer("sent").notNull(),
   },
   (t) => [index("app_notify_log_app_at_idx").on(t.appName, t.at)],
+);
+
+/**
+ * 应用发通知整次没发出去的次数,按应用、小时、原因合计。不逐次记:出错的应用可能不停重试,逐次记会把表写得很大
+ */
+export const appNotifyFailures = pgTable(
+  "app_notify_failures",
+  {
+    appName: text("app_name").notNull(),
+    /** 整点 */
+    hour: timestamp("hour", { withTimezone: true }).notNull(),
+    /** 返回给应用的 error,如 daily_limit */
+    reason: text("reason").notNull(),
+    count: integer("count").notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.appName, t.hour, t.reason] }), index("app_notify_failures_hour_idx").on(t.hour)],
 );

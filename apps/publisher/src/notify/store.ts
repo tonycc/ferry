@@ -14,6 +14,8 @@ export const NOTICE_KINDS = [
   "app.unpublished",
   "app.disabled",
   "app.enabled",
+  /** 管理员关闭或恢复这个应用发钉钉通知 */
+  "app.notify",
   "app.deleted",
   "app.transfer_in",
   "app.transfer_out",
@@ -32,6 +34,7 @@ export const DEFAULT_PUSH_KINDS: readonly NoticeKind[] = [
   "app.visibility",
   "app.disabled",
   "app.enabled",
+  "app.notify",
   "app.deleted",
   "app.transfer_in",
   "app.transfer_out",
@@ -115,7 +118,14 @@ export interface NotificationStore {
   addAppNotifyLog(entry: AppNotifyLogEntry): Promise<void>;
   /** 这个应用 since 之后发出的人数合计 */
   appNotifySent(appName: string, since: Date): Promise<number>;
+  /** 整次没发出去的记一次,同一个应用、同一小时、同一原因合计成一条 */
+  addAppNotifyFailure(at: Date, appName: string, reason: string): Promise<void>;
+  /** since 所在的小时之后各原因没发出去的次数,从多到少 */
+  appNotifyFailures(appName: string, since: Date): Promise<{ reason: string; count: number }[]>;
 }
+
+/** 所在小时的整点 */
+export const hourOf = (at: Date) => new Date(Math.floor(at.getTime() / 3600_000) * 3600_000);
 
 interface Row {
   id: number;
@@ -135,6 +145,7 @@ export class MemoryNotificationStore implements NotificationStore {
   private nextId = 1;
   private settings: NotificationSettingsRecord | undefined;
   private appLog: AppNotifyLogEntry[] = [];
+  private appFailures: { appName: string; hour: Date; reason: string; count: number }[] = [];
 
   async addAppNotifyLog(entry: AppNotifyLogEntry) {
     this.appLog.push({ ...entry });
@@ -142,6 +153,21 @@ export class MemoryNotificationStore implements NotificationStore {
 
   async appNotifySent(appName: string, since: Date) {
     return this.appLog.filter((e) => e.appName === appName && e.at >= since).reduce((n, e) => n + e.sent, 0);
+  }
+
+  async addAppNotifyFailure(at: Date, appName: string, reason: string) {
+    const hour = hourOf(at);
+    const row = this.appFailures.find((f) => f.appName === appName && f.reason === reason && f.hour.getTime() === hour.getTime());
+    if (row) row.count++;
+    else this.appFailures.push({ appName, hour, reason, count: 1 });
+  }
+
+  async appNotifyFailures(appName: string, since: Date) {
+    const totals = new Map<string, number>();
+    for (const f of this.appFailures) {
+      if (f.appName === appName && f.hour >= hourOf(since)) totals.set(f.reason, (totals.get(f.reason) ?? 0) + f.count);
+    }
+    return [...totals].map(([reason, count]) => ({ reason, count })).sort((a, b) => b.count - a.count || (a.reason < b.reason ? -1 : 1));
   }
 
   async getSettings() {
@@ -246,6 +272,7 @@ export class MemoryNotificationStore implements NotificationStore {
     this.rows = keep;
     // 应用发通知的记录到期就删(不算进返回的条数)
     this.appLog = this.appLog.filter((e) => e.at >= before);
+    this.appFailures = this.appFailures.filter((f) => f.hour >= before);
     return removed;
   }
 }

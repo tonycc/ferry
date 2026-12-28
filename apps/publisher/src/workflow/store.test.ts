@@ -167,6 +167,20 @@ describe.each(storeCases("ferry_test_store"))("存储契约:$name", (c) => {
       expect(read?.visibilityPinned).toBe(true);
     });
 
+    it("关闭发钉钉通知:用旧数据保存部署信息时不会冲掉;能恢复", async () => {
+      const store = storeCase.create();
+      await store.createApp(newApp());
+      const stale = (await store.getApp("ledger"))!;
+      expect(stale.notifyOff).toBeUndefined();
+      await store.setAppNotifyOff("ledger", true);
+      stale.liveVersion = "v1";
+      await store.saveApp(stale);
+      expect(await store.getApp("ledger")).toMatchObject({ liveVersion: "v1", notifyOff: true });
+      await store.setAppNotifyOff("ledger", false);
+      expect((await store.getApp("ledger"))?.notifyOff).toBeUndefined();
+      await expect(store.setAppNotifyOff("ghost", true)).rejects.toThrow("不存在");
+    });
+
     it("指定范围的名单:原样读回;改回三档不传名单时保留;用旧数据保存部署信息时不会冲掉", async () => {
       const store = storeCase.create();
       await store.createApp(newApp());

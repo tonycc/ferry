@@ -36,12 +36,14 @@ async function setup(options: { messenger?: "none" | "broken" | "slow"; enabled?
   });
   const adapters = { ...createFakeAdapters(), directory };
   const store = new MemoryStore();
+  const audit = storeCase.createAudit();
   const service = new PublisherService(store, new Engine(store, adapters, { maxFixAttempts: 3 }), adapters, {
     appsDomain: "apps.test",
     appsUrlScheme: "http",
     maxAppsPerUser: 5,
     publicUrl: FERRY,
     uploadTtlMs: 60_000,
+    audit: new AuditLog(audit),
   });
   let now = new Date("2026-12-18T08:00:00Z");
   const auth = new AuthService(new MemoryAuthStore(), directory, { now: () => now });
@@ -78,7 +80,7 @@ async function setup(options: { messenger?: "none" | "broken" | "slow"; enabled?
     now: () => now,
   });
   const allowedOrigins = new Set([FERRY]);
-  const identity = createIdentity({ auth, directory, adminIds: new Set(), devAuth: false, allowedOrigins });
+  const identity = createIdentity({ auth, directory, adminIds: new Set(["local:root"]), devAuth: true, allowedOrigins });
   const app = buildServer(service, identity, {
     maxArchiveBytes: 1024,
     gateway,
@@ -117,7 +119,7 @@ async function setup(options: { messenger?: "none" | "broken" | "slow"; enabled?
       payload: JSON.stringify(body),
     });
 
-  return { app, service, store, box, sent, settings, notificationStore, addApp, post, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
+  return { app, service, adapters, audit, notifier, store, box, sent, settings, notificationStore, addApp, post, advance: (ms: number) => (now = new Date(now.getTime() + ms)) };
 }
 
 describe.each(storeCases("ferry_test_app_notify"))("存储:$name", (c) => {
@@ -257,6 +259,77 @@ describe.each(storeCases("ferry_test_app_notify"))("存储:$name", (c) => {
       expect(disabled.sent).toEqual([]);
     });
 
+    it("管理员只关一个应用:这个应用发不出去,别的应用照常;恢复后又能发。负责人收到通知,操作记审计", async () => {
+      const { addApp, post, box, sent, service, adapters, audit } = await setup();
+      const ledger = await addApp("ledger");
+      const other = await addApp("other");
+      const body = { to: ["dingtalk:bob"], text: "x" };
+      const admin = { id: "local:admin", departments: [], isAdmin: true };
+
+      await expect(service.setAppNotify({ ...admin, isAdmin: false }, "ledger", false)).rejects.toThrow("管理员");
+      await expect(service.setAppNotify({ ...admin, agent: "agy" }, "ledger", false)).rejects.toThrow("网页");
+      await service.setAppNotify(admin, "ledger", false);
+      await service.setAppNotify(admin, "ledger", false);
+      const off = await post(body, { token: box.appToken(ledger) });
+      expect([off.statusCode, off.json().error]).toEqual([403, "app_notify_off"]);
+      expect((await post(body, { token: box.appToken(other), host: "other.apps.test" })).statusCode).toBe(200);
+
+      await service.setAppNotify(admin, "ledger", true);
+      expect((await post(body, { token: box.appToken(ledger) })).statusCode).toBe(200);
+      expect(sent.map((s) => s.content.split("\n")[0])).toEqual(["【other】x", "【ledger】x"]);
+
+      expect(adapters.notifier.notices.map((n) => [n.userId, n.notice.kind])).toEqual([
+        ["dingtalk:alice", "app.notify"],
+        ["dingtalk:alice", "app.notify"],
+      ]);
+      expect((await audit.list({ limit: 10 })).map((e) => e.action)).toEqual(["app.notify_on", "app.notify_off"]);
+    });
+
+    it("发送统计:近 24 小时和近 7 天发出的人次,没发出去的按原因计数;令牌不对的不算", async () => {
+      const { addApp, post, box, notifier, advance } = await setup({ dailyLimit: 2 });
+      const ledger = await addApp("ledger");
+      const token = box.appToken(ledger);
+      const two = { to: ["dingtalk:alice", "dingtalk:bob"], text: "x" };
+      await post(two, { token });
+      await post(two, { token });
+      await post(two, { token });
+      await post({}, { token });
+      await post(two, { token: "wrong" });
+      expect(await notifier.stats(ledger)).toEqual({
+        enabled: true,
+        platformEnabled: true,
+        sentToday: 2,
+        dailyLimit: 2,
+        sentWeek: 2,
+        failuresWeek: [
+          { reason: "daily_limit", count: 2 },
+          { reason: "invalid_input", count: 1 },
+        ],
+      });
+      advance(2 * 86_400_000);
+      await post(two, { token });
+      expect(await notifier.stats(ledger)).toMatchObject({ sentToday: 2, sentWeek: 4 });
+      advance(6 * 86_400_000);
+      expect(await notifier.stats(ledger)).toMatchObject({ sentToday: 0, sentWeek: 2, failuresWeek: [] });
+      // 同名重建的应用不带以前的统计
+      advance(3600_000);
+      expect(await notifier.stats({ ...ledger, createdAt: new Date("2026-12-26T09:00:00Z") })).toMatchObject({ sentWeek: 0 });
+    });
+
+    it("统计和开关的接口:看不到这个应用的人 404,只有管理员能改", async () => {
+      const { addApp, app } = await setup();
+      await addApp("ledger");
+      const call = (method: "GET" | "POST", url: string, user: string, payload?: object) =>
+        app.inject({ method, url, headers: { host: "ferry.test", "x-ferry-user": user }, ...(payload ? { payload } : {}) });
+      expect((await call("GET", "/api/apps/ledger/notify", "dingtalk:alice")).json()).toMatchObject({ enabled: true, sentWeek: 0 });
+      expect((await call("GET", "/api/apps/ledger/notify", "dingtalk:carol")).statusCode).toBe(404);
+      expect((await call("POST", "/api/admin/apps/ledger/notify", "dingtalk:alice", { enabled: false })).statusCode).toBe(403);
+      expect((await call("POST", "/api/admin/apps/ledger/notify", "local:root", { enabled: "no" })).statusCode).toBe(400);
+      const off = await call("POST", "/api/admin/apps/ledger/notify", "local:root", { enabled: false });
+      expect(off.json()).toMatchObject({ enabled: false });
+      expect((await call("GET", "/api/apps/ledger/notify", "dingtalk:alice")).json()).toMatchObject({ enabled: false });
+    });
+
     it("发送记录只有人数,到期清理", async () => {
       const { notificationStore } = await setup();
       const at = new Date("2026-06-01T00:00:00Z");
@@ -265,7 +338,9 @@ describe.each(storeCases("ferry_test_app_notify"))("存储:$name", (c) => {
       await notificationStore.addAppNotifyLog({ at: new Date("2026-12-01T00:00:00Z"), appName: "other", requested: 5, sent: 5 });
       expect(await notificationStore.appNotifySent("ledger", new Date(0))).toBe(3);
       expect(await notificationStore.appNotifySent("ledger", new Date("2026-11-01T00:00:00Z"))).toBe(1);
+      await notificationStore.addAppNotifyFailure(at, "ledger", "daily_limit");
       await notificationStore.prune(new Date("2026-07-01T00:00:00Z"));
+      expect(await notificationStore.appNotifyFailures("ledger", new Date(0))).toEqual([]);
       expect(await notificationStore.appNotifySent("ledger", new Date(0))).toBe(1);
     });
 

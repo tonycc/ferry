@@ -34,6 +34,9 @@ export const AUDIT_ACTIONS = [
   "app.disable",
   /** 管理员恢复 */
   "app.enable",
+  /** 管理员关闭、恢复这个应用发钉钉通知 */
+  "app.notify_off",
+  "app.notify_on",
   /** 管理员彻底删除(发起;中途失败后重试会再记一条) */
   "app.delete",
   /**

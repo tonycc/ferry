@@ -31,6 +31,7 @@ import type { Organization } from "../org/service";
 
 const prepareBody = z.object({ name: z.string() });
 const publishBody = z.object({ name: z.string().min(1), version: z.string().min(1) });
+const appNotifyBody = z.object({ enabled: z.boolean() });
 const disableBody = z.object({ reason: z.string().max(500).optional() });
 const visibilityBody = z.object({
   visibility: z.union([visibilitySchema, z.literal("custom")]),
@@ -233,6 +234,19 @@ export function buildServer(
   app.get<{ Params: { name: string } }>("/api/apps/:name", async (req) =>
     service.appDetail(await identity(req, "api"), req.params.name, { allowAdmin: !req.headers.authorization }),
   );
+
+  // 应用发钉钉通知的统计(任务 3.17):能看应用详情的人都能看,只在网页上用
+  const { appNotifier } = options;
+  if (appNotifier) {
+    app.get<{ Params: { name: string } }>("/api/apps/:name/notify", async (req) =>
+      appNotifier.stats(await service.viewableApp(await identity(req, "console"), req.params.name, true)),
+    );
+    app.post<{ Params: { name: string } }>("/api/admin/apps/:name/notify", async (req) => {
+      const user = await identity(req, "console");
+      await service.setAppNotify(user, req.params.name, appNotifyBody.parse(req.body).enabled);
+      return appNotifier.stats(await service.viewableApp(user, req.params.name, true));
+    });
+  }
 
   app.get<{ Params: { name: string } }>("/api/apps/:name/logs", async (req) => ({
     logs: await service.getLogs(await identity(req, "api"), req.params.name, logsQuery.parse(req.query).lines),

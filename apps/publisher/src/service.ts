@@ -1456,6 +1456,23 @@ export class PublisherService {
     await this.adapters.notifier.notify(app.ownerId, { kind: "app.enabled", message: `应用 ${app.name} 已恢复`, appName: app.name });
   }
 
+  /** 关闭或恢复一个应用发钉钉通知(任务 3.17):立即生效,应用照常运行。通知负责人 */
+  async setAppNotify(admin: User, appName: string, enabled: boolean): Promise<void> {
+    requireAdminOnWeb(admin);
+    const app = await this.store.getApp(appName);
+    if (!app) throw new UserError("not_found", `应用 ${appName} 不存在`);
+    if (!app.notifyOff === enabled) return;
+
+    await this.store.setAppNotifyOff(app.name, !enabled);
+    await this.audit.record(admin.id, enabled ? "app.notify_on" : "app.notify_off", app);
+    if (app.ownerId === admin.id) return;
+    await this.adapters.notifier.notify(app.ownerId, {
+      kind: "app.notify",
+      message: enabled ? `应用 ${app.name} 可以继续发钉钉通知了` : `应用 ${app.name} 发钉钉通知已被管理员关闭,应用照常运行`,
+      appName: app.name,
+    });
+  }
+
   async getLogs(user: User, appName: string, lines = 200): Promise<string> {
     const app = await this.store.getApp(appName);
     if (!app || app.ownerId !== user.id) throw new UserError("not_found", `应用 ${appName} 不存在`);
@@ -1684,7 +1701,7 @@ export class PublisherService {
    * 负责人本人、他的上级(allowAdmin 时还有平台管理员)能看的应用;别人的应用一律当作不存在。
    * 管理员只在控制台网页上放行:个人令牌(agent)拿不到别人应用的详情
    */
-  private async viewableApp(user: User, appName: string, allowAdmin = false): Promise<AppRecord> {
+  async viewableApp(user: User, appName: string, allowAdmin = false): Promise<AppRecord> {
     const app = await this.store.getApp(appName);
     const role = app && (await this.viewerRoleOf(user, app));
     if (!app || !role || (role === "admin" && !allowAdmin)) throw new UserError("not_found", `应用 ${appName} 不存在`);
