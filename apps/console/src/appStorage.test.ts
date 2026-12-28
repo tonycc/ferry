@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { filterStorage, usageLevel, usagePercent, type StorageRow } from "./appStorage";
+import { filterStorage, limitWarning, usageLevel, usagePercent, type StorageRow } from "./appStorage";
 
 const row = (name: string, extra: Partial<StorageRow> = {}): StorageRow => ({
   name,
@@ -57,5 +57,26 @@ describe("筛选", () => {
     expect(names({ limit: "default" })).toEqual(["ledger", "old-crm", "new-app"]);
     expect(names({ state: "unpublished" })).toEqual(["old-crm"]);
     expect(names({ query: "crm", state: "active" })).toEqual(["CRM"]);
+  });
+});
+
+describe("上限低于用量的提示", () => {
+  const GB = 1024 ** 3;
+  const rows = [row("a", { usedBytes: 7 * GB }), row("b", { usedBytes: 9 * GB, custom: true }), row("c", { usedBytes: 2 * GB }), row("d")];
+
+  it("默认上限:只数没单独设过的应用", () => {
+    expect(limitWarning(5 * GB, rows)).toContain("有 1 个应用");
+    expect(limitWarning(1 * GB, rows)).toContain("有 2 个应用");
+    expect(limitWarning(7 * GB, rows)).toBe("");
+  });
+
+  it("单个应用:只看它自己;未开通的不提示", () => {
+    expect(limitWarning(8 * GB, rows, rows[1])).toContain("已用 9 GB");
+    expect(limitWarning(9 * GB, rows, rows[1])).toBe("");
+    expect(limitWarning(1 * GB, rows, rows[3])).toBe("");
+  });
+
+  it("不说“改小后”:调大但仍低于用量时也会显示", () => {
+    expect(limitWarning(6 * GB, rows)).not.toContain("改小");
   });
 });

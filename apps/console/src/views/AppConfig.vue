@@ -3,7 +3,7 @@ import { Refresh, Search } from "@element-plus/icons-vue";
 import { ElMessage } from "element-plus";
 import { computed, onMounted, ref } from "vue";
 import { api, ApiError, type AppSettingsView, type AppStorageView } from "../api";
-import { filterStorage, USAGE_LEVEL, usageLevel, usagePercent, type StorageRow, type UsageLevel } from "../appStorage";
+import { filterStorage, limitWarning, USAGE_LEVEL, usageLevel, usagePercent, type StorageRow, type UsageLevel } from "../appStorage";
 import AppAvatar from "../components/AppAvatar.vue";
 import TableFooter from "../components/TableFooter.vue";
 import { useLocalPagination } from "../composables/useLocalPagination";
@@ -45,13 +45,19 @@ function resetFilters() {
   state.value = "";
 }
 
+/** 每次读列表加一;保存成功也加一,让保存前发出、之后才返回的旧列表作废 */
+let loadSeq = 0;
 async function load(manual = false) {
+  const seq = ++loadSeq;
   if (manual) refreshing.value = true;
   else loading.value = true;
   try {
-    settings.value = await api.get<AppSettingsView>("/api/admin/app-settings");
+    const view = await api.get<AppSettingsView>("/api/admin/app-settings");
+    if (seq !== loadSeq) return;
+    settings.value = view;
     loadError.value = "";
   } catch (err) {
+    if (seq !== loadSeq) return;
     if (err instanceof ApiError && err.status === 403) forbidden.value = true;
     // 刷新失败时保留已经读到的列表
     else if (manual) ElMessage.error((err as Error).message);
@@ -81,15 +87,7 @@ function openEdit(row?: StorageRow) {
   editOpen.value = true;
 }
 
-/** 改小后会有应用已经超出上限:不能再上传 */
-const warning = computed(() => {
-  if (!editGb.value) return "";
-  const next = fromGb(editGb.value);
-  const row = editing.value;
-  if (row) return row.usedBytes !== undefined && next < row.usedBytes ? `已经用了 ${bytes(row.usedBytes)}：改小后不能再上传，已有的文件不受影响。` : "";
-  const over = apps.value.filter((a) => !a.custom && a.usedBytes !== undefined && next < a.usedBytes).length;
-  return over ? `有 ${over} 个应用的用量超过这个上限：改小后它们不能再上传，已有的文件不受影响。` : "";
-});
+const warning = computed(() => (editGb.value ? limitWarning(fromGb(editGb.value), apps.value, editing.value) : ""));
 
 /** limitBytes 为 null:恢复成默认上限 */
 async function save(limitBytes: number | null) {
@@ -99,9 +97,12 @@ async function save(limitBytes: number | null) {
   try {
     if (row) {
       const view = await api.post<AppStorageView>(`/api/admin/apps/${encodeURIComponent(row.name)}/storage`, { limitBytes });
+      loadSeq++;
       if (settings.value) settings.value = { ...settings.value, apps: settings.value.apps.map((a) => (a.name === row.name ? { ...a, ...view } : a)) };
     } else {
-      settings.value = await api.post<AppSettingsView>("/api/admin/app-settings", { filesLimitBytes: limitBytes });
+      const view = await api.post<AppSettingsView>("/api/admin/app-settings", { filesLimitBytes: limitBytes });
+      loadSeq++;
+      settings.value = view;
     }
     editOpen.value = false;
     ElMessage.success("已保存，马上生效");
@@ -189,11 +190,14 @@ function submit() {
       />
     </div>
 
+    <!-- 保存中不能关:否则保存完成时会关掉后来打开的另一个应用的弹窗 -->
     <el-dialog
       v-model="editOpen"
       :title="editing ? `调整 ${editing.name} 的文件空间上限` : '每个应用的文件空间默认上限'"
       width="min(460px, calc(100vw - 32px))"
       :close-on-click-modal="false"
+      :close-on-press-escape="!saving"
+      :show-close="!saving"
     >
       <!-- novalidate:浏览器按 min 0.1、step 1 校验,会把 10 这样的整数当成无效,按回车没反应 -->
       <el-form class="edit-form" novalidate @submit.prevent="submit">
@@ -203,7 +207,7 @@ function submit() {
       <p v-if="warning" class="warn">{{ warning }}</p>
       <template #footer>
         <el-button v-if="editing?.custom" class="reset" :disabled="saving" @click="save(null)">恢复默认（{{ bytes(editing.defaultLimitBytes) }}）</el-button>
-        <el-button @click="editOpen = false">取消</el-button>
+        <el-button :disabled="saving" @click="editOpen = false">取消</el-button>
         <el-button type="primary" :loading="saving" :disabled="!editGb" @click="submit">保存</el-button>
       </template>
     </el-dialog>

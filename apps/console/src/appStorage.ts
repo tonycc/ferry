@@ -1,4 +1,5 @@
 import type { AppSettingsView } from "./api";
+import { bytes } from "./labels";
 
 /** “应用配置”页的一行 */
 export type StorageRow = AppSettingsView["apps"][number];
@@ -34,4 +35,12 @@ export function filterStorage(rows: readonly StorageRow[], filter: StorageFilter
       (!filter.limit || row.custom === (filter.limit === "custom")) &&
       (!filter.state || row.unpublished === (filter.state === "unpublished")),
   );
+}
+
+/** 弹窗里填的上限低于已有用量时的提示。row 是正在改的应用,没有时改的是默认上限(只影响没单独设过的应用) */
+export function limitWarning(limitBytes: number, rows: readonly StorageRow[], row?: StorageRow): string {
+  const over = (r: StorageRow) => r.usedBytes !== undefined && r.usedBytes > limitBytes;
+  if (row) return over(row) ? `已用 ${bytes(row.usedBytes!)}，超过这个上限：不能再上传，已有的文件不受影响。` : "";
+  const count = rows.filter((r) => !r.custom && over(r)).length;
+  return count ? `有 ${count} 个应用的用量超过这个上限：它们不能再上传，已有的文件不受影响。` : "";
 }
