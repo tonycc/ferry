@@ -5,7 +5,7 @@
  * (/__ferry/storage),模板据此拒绝超出的上传,所以改了上限不用重新发布。
  * 应用代码可以绕过模板里的检查,所以 Ferry 定时统计每个目录实际占用的磁盘:到 80% 通知负责人,超过上限告警管理员。
  */
-import type { DeployPlatform, Notifier } from "../adapters/types";
+import type { DeployPlatform, Directory, Notifier } from "../adapters/types";
 import type { Alerts } from "../alerts";
 import type { AuditLog } from "../audit/log";
 import { UserError } from "../errors";
@@ -37,6 +37,7 @@ export interface AppStorageView {
 export interface AppStorageOptions {
   store: StorageStore;
   apps: { listApps(): Promise<AppRecord[]>; getApp(name: string): Promise<AppRecord | undefined> };
+  directory: Pick<Directory, "nameOf">;
   platform: Pick<DeployPlatform, "measureAppFiles">;
   notifier: Pick<Notifier, "notify">;
   alerts: Pick<Alerts, "send" | "resolve" | "jobStatus">;
@@ -76,12 +77,18 @@ export class AppStorage {
   }
 
   /** “应用配置”页的列表:所有应用,占用多的在前 */
-  async listViews(admin: { isAdmin: boolean }): Promise<(AppStorageView & { name: string; unpublished: boolean })[]> {
+  async listViews(admin: { isAdmin: boolean }): Promise<(AppStorageView & { name: string; ownerName: string; unpublished: boolean })[]> {
     requireAdmin(admin);
     const records = new Map((await this.options.store.list()).map((r) => [r.appName, r]));
-    return (await this.options.apps.listApps())
-      .map((app) => ({ name: app.name, unpublished: app.unpublishedAt !== undefined, ...this.toView(records.get(app.name)) }))
-      .sort((a, b) => (b.usedBytes ?? -1) - (a.usedBytes ?? -1) || a.name.localeCompare(b.name));
+    const views = await Promise.all(
+      (await this.options.apps.listApps()).map(async (app) => ({
+        name: app.name,
+        ownerName: (await this.options.directory.nameOf(app.ownerId)) ?? app.ownerId,
+        unpublished: app.unpublishedAt !== undefined,
+        ...this.toView(records.get(app.name)),
+      })),
+    );
+    return views.sort((a, b) => (b.usedBytes ?? -1) - (a.usedBytes ?? -1) || a.name.localeCompare(b.name));
   }
 
   /** 改默认上限:没有单独设过的应用跟着变,立即生效。记审计日志 */

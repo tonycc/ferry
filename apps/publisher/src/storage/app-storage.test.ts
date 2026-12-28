@@ -25,7 +25,7 @@ async function setup() {
   const directory = new MemoryDirectory();
   directory.replace({
     departments: [{ id: "root", parentId: null, name: "公司" }],
-    users: ["alice", "bob"].map((id) => ({ id, name: id, active: true, departmentIds: ["root"] })),
+    users: ["alice", "bob"].map((id) => ({ id, name: id === "alice" ? "爱丽丝" : id, active: true, departmentIds: ["root"] })),
   });
   const adapters = { ...createFakeAdapters(), directory };
   const { notifier, platform } = adapters;
@@ -34,7 +34,7 @@ async function setup() {
   const audit = new AuditLog(auditStore);
   const alerts = new Alerts(notifier, ["local:root"], { log: () => {} });
   const storageStore = storeCase.createStorage();
-  const create = () => new AppStorage({ store: storageStore, apps: store, platform, notifier, alerts, audit });
+  const create = () => new AppStorage({ store: storageStore, apps: store, directory, platform, notifier, alerts, audit });
   const storage = create();
   await storage.init();
   const service = new PublisherService(store, new Engine(store, adapters, { maxFixAttempts: 3 }), adapters, {
@@ -181,7 +181,7 @@ describe.each(storeCases("ferry_test_app_storage"))("应用文件空间(任务 5
     expect((await as("alice", "POST", "/api/admin/apps/ledger/storage", { limitBytes: 9 * GB })).statusCode).toBe(403);
 
     const page = await as(ADMIN.id, "GET", "/api/admin/app-settings");
-    expect(page.json()).toMatchObject({ filesLimitBytes: 5 * GB, apps: [{ name: "crm", usedBytes: 2 * GB }, { name: "ledger", usedBytes: GB }] });
+    expect(page.json()).toMatchObject({ filesLimitBytes: 5 * GB, apps: [{ name: "crm", ownerName: "爱丽丝", usedBytes: 2 * GB }, { name: "ledger", ownerName: "爱丽丝", usedBytes: GB }] });
     expect((await as(ADMIN.id, "POST", "/api/admin/app-settings", { filesLimitBytes: 6 * GB })).json()).toMatchObject({ filesLimitBytes: 6 * GB });
     expect((await as(ADMIN.id, "POST", "/api/admin/app-settings", { filesLimitBytes: 5 })).statusCode).toBe(400);
     expect((await as(ADMIN.id, "POST", "/api/admin/apps/ledger/storage", { limitBytes: 9 * GB })).json()).toMatchObject({ limitBytes: 9 * GB, custom: true });
