@@ -83,7 +83,7 @@ export function createMcpServer(service: PublisherService, caller: User, version
 
   server.registerTool(
     "list_my_apps",
-    { description: "列出当前用户的全部应用和访问地址。用户问“我有哪些应用”“xxx 的地址/链接是多少”时调用。", inputSchema: {} },
+    { description: "列出当前用户的全部应用和访问地址。用户问“我有哪些应用”“xxx 的地址/链接是多少”“xxx 怎么打不开”时调用。有 outage 的应用现在打不开,reason 是原因。", inputSchema: {} },
     () => respond(() => service.listApps(user)),
   );
 

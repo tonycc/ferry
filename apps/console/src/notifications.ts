@@ -17,6 +17,8 @@ export const NOTICE_KIND_GROUPS: { label: string; kinds: [Kind, string][] }[] = 
     kinds: [
       ["release.live", "发布成功"],
       ["release.failed", "发布或回滚失败"],
+      ["app.down", "应用无法访问"],
+      ["app.recovered", "应用恢复访问"],
       ["app.unpublished", "应用下线"],
       ["app.disabled", "被管理员停用"],
       ["app.enabled", "停用后恢复"],

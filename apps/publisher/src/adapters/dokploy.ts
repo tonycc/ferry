@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { DokployError, type DokployClient } from "./dokploy-client";
-import type { Archive, CommandResult, DeployPlatform } from "./types";
+import type { Archive, CommandResult, DeployPlatform, RuntimeStatus, ServiceRuntime } from "./types";
 
 /**
  * 对接真实 Dokploy(v0.31.3 实测)。各接口的用法和坑见 docs/dokploy-findings.md。
@@ -139,6 +139,8 @@ interface DokployServiceTask {
   containerId: string;
   state: string;
   currentState: string;
+  /** 退出的原因,如 task: non-zero exit (137) */
+  error?: string;
 }
 
 function isActuallyRunning(task: DokployServiceTask): boolean {
@@ -870,6 +872,29 @@ export class DokployPlatform implements DeployPlatform {
 
   async getLogs(appId: string, lines: number): Promise<string> {
     return this.client.query<string>("application.readLogs", { applicationId: appId, tail: lines });
+  }
+
+  /** 应用和数据库的服务名(Dokploy 建好后不变),按 ID 记住,免得每分钟都查一遍 */
+  private readonly serviceNames = new Map<string, string>();
+
+  async runtimeStatus(input: { appId: string; databaseId?: string }): Promise<RuntimeStatus> {
+    const { appId, databaseId } = input;
+    const [app, database] = await Promise.all([
+      this.serviceRuntime(appId, async () => (await this.client.query<DokployApplication>("application.one", { applicationId: appId })).appName),
+      databaseId ? this.serviceRuntime(databaseId, async () => (await this.postgres(databaseId)).appName) : undefined,
+    ]);
+    return { app, ...(database ? { database } : {}) };
+  }
+
+  private async serviceRuntime(id: string, nameOf: () => Promise<string>): Promise<ServiceRuntime> {
+    let name = this.serviceNames.get(id);
+    if (!name) this.serviceNames.set(id, (name = await nameOf()));
+    const tasks = (await this.tasks(name)) ?? [];
+    return {
+      listed: tasks.length > 0,
+      running: tasks.some(isActuallyRunning),
+      exits: tasks.filter(hasExited).map((t) => ({ id: t.containerId, ...(t.error ? { error: t.error } : {}) })),
+    };
   }
 
   async stopApp(appId: string): Promise<void> {

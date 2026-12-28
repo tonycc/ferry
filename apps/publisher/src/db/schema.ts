@@ -451,3 +451,15 @@ export const appNotifyFailures = pgTable(
   },
   (t) => [primaryKey({ columns: [t.appName, t.hour, t.reason] }), index("app_notify_failures_hour_idx").on(t.hour)],
 );
+
+/**
+ * 正在发生的应用故障(任务 5.1,见 monitor/store.ts):有一行表示已确认打不开,恢复后删掉。
+ * 不引用 apps:应用被删除后,由监控处理完对应的告警再删这一行
+ */
+export const appOutages = pgTable("app_outages", {
+  appName: text("app_name").primaryKey(),
+  since: timestamp("since", { withTimezone: true }).notNull(),
+  reason: text("reason").notNull(),
+  /** 告警平台管理员的时间;还没告警时为空 */
+  escalatedAt: timestamp("escalated_at", { withTimezone: true }),
+});

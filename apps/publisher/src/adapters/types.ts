@@ -22,6 +22,21 @@ export interface Archive {
   zip: Buffer;
 }
 
+/** 一个服务(应用或数据库)的容器现状 */
+export interface ServiceRuntime {
+  /** 部署平台列出了它的容器。没列出来可能是服务停了,也可能是平台查询出错 */
+  listed: boolean;
+  /** 有容器实际在运行 */
+  running: boolean;
+  /** 已经退出的容器,部署平台只留最近几个;error 是平台给出的原因(带退出码) */
+  exits: { id: string; error?: string }[];
+}
+
+export interface RuntimeStatus {
+  app: ServiceRuntime;
+  database?: ServiceRuntime;
+}
+
 /** 部署平台(Dokploy) */
 export interface DeployPlatform {
   /** 以下三个都是按名称查找或新建:已有同名的就复用 */
@@ -73,6 +88,8 @@ export interface DeployPlatform {
    */
   dailyBackupSelf(input: { day: string; container: string; archiveDir: string }): Promise<void>;
   getLogs(appId: string, lines: number): Promise<string>;
+  /** 应用和它的数据库的容器现状(线上应用监控每分钟查一次) */
+  runtimeStatus(input: { appId: string; databaseId?: string }): Promise<RuntimeStatus>;
   /** 停止应用的服务(管理员停用时用),数据和配置保留 */
   stopApp(appId: string): Promise<void>;
   startApp(appId: string): Promise<void>;

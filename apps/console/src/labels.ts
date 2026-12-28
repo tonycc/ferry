@@ -34,6 +34,7 @@ export const STATE: Record<ReleaseState, [string, TagType]> = {
 export function appStatus(app: AppView): [string, TagType, number] {
   if (app.disabled) return ["已停用", "danger", 0];
   if (app.unpublished) return ["已下线", "info", 3];
+  if (app.outage) return ["无法访问", "danger", -1];
   if (app.live) return ["在线", "success", 1];
   return ["未上线", "warning", 2];
 }

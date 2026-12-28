@@ -69,6 +69,8 @@ export interface AppView {
   disabled: boolean;
   unpublished: boolean;
   disabledReason?: string;
+  /** 监控确认它现在打不开 */
+  outage?: { since: string; reason: string };
 }
 
 /** “我的应用”里的一项:自己负责的,或下级员工负责的(自己是他的部门负责人) */
@@ -105,6 +107,8 @@ export interface NotificationItem {
     | "app.deleted"
     | "app.transfer_in"
     | "app.transfer_out"
+    | "app.down"
+    | "app.recovered"
     | "alert"
     | "alert.company";
   alert: boolean;
