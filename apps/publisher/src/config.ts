@@ -70,6 +70,8 @@ const envSchema = z.object({
   DAILY_BACKUP_KEEP_DAYS: z.coerce.number().int().min(1).default(14),
   /** 备份目录所在磁盘的剩余空间低于这个数(GB)时,定时备份跳过这一轮并告警 */
   BACKUP_MIN_FREE_GB: z.coerce.number().min(0).default(5),
+  /** 线上应用打不开超过几分钟还没恢复,告警平台管理员(任务 5.1);负责人在确认打不开时就会收到通知 */
+  APP_DOWN_ALERT_MINUTES: z.coerce.number().positive().default(30),
   /** 上传地址的有效期 */
   UPLOAD_TTL_MINUTES: z.coerce.number().int().default(15),
   MAX_APPS_PER_USER: z.coerce.number().int().default(5),

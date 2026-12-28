@@ -98,6 +98,12 @@ export class Alerts {
     return `上次告警后的 ${minutes} 分钟里还有 ${state.suppressed} 次同类问题${subjects}`;
   }
 
+  /** 问题已经解决:处理这个 key 下还没处理的告警 */
+  async resolve(key: string, note: string): Promise<void> {
+    await this.notifier.resolveAlerts?.(key, note)
+      .catch((err: unknown) => this.log(`自动处理告警失败: ${(err as Error).message ?? String(err)}`));
+  }
+
   /** 后台任务每次运行后调用:error 为空表示这次成功 */
   async jobStatus(job: string, error?: string): Promise<void> {
     const wasFailing = this.failingJobs.has(job);
@@ -112,8 +118,7 @@ export class Alerts {
         this.log(`[告警] ${job}已恢复正常`);
       }
       // 每次成功都处理一遍:Ferry 重启后内存里不记得失败过,数据库里的告警仍要在恢复时关掉
-      await this.notifier.resolveAlerts?.(key, `${job}已恢复正常`)
-        .catch((err: unknown) => this.log(`自动处理告警失败: ${(err as Error).message ?? String(err)}`));
+      await this.resolve(key, `${job}已恢复正常`);
     }
   }
 }

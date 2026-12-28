@@ -280,7 +280,7 @@ onMounted(() => void load());
   <section class="ops-page">
     <el-result v-if="forbidden" icon="warning" title="只有平台管理员可以使用这个页面" />
     <template v-else>
-      <StatCards v-if="apps.length > 0" :counts="counts" :selected="stat" @select="(k) => (stat = k)" />
+      <StatCards v-if="apps.length > 0" :counts="counts" :down="apps.filter((a) => a.outage).length" :selected="stat" @select="(k) => (stat = k)" />
 
       <div class="content-panel">
         <div class="panel-toolbar">

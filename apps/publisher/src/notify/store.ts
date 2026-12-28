@@ -19,6 +19,9 @@ export const NOTICE_KINDS = [
   "app.deleted",
   "app.transfer_in",
   "app.transfer_out",
+  /** 线上应用打不开、恢复(任务 5.1) */
+  "app.down",
+  "app.recovered",
   /** 告警 */
   "alert",
   /** 告警:员工把应用改为全公司可见 */
@@ -38,6 +41,9 @@ export const DEFAULT_PUSH_KINDS: readonly NoticeKind[] = [
   "app.deleted",
   "app.transfer_in",
   "app.transfer_out",
+  /** 线上应用打不开、恢复(任务 5.1) */
+  "app.down",
+  "app.recovered",
   "alert",
   "alert.company",
 ];

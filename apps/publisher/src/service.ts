@@ -26,6 +26,7 @@ import { MAX_SECRETS_PER_APP, validateSecretName, validateSecretValue, type Secr
 import { memoryAuditLog, type AuditLog } from "./audit/log";
 import type { AccessLog } from "./access/log";
 import type { Alerts } from "./alerts";
+import type { Outage } from "./monitor/store";
 import type { AuditAction } from "./audit/store";
 
 export interface ServiceConfig {
@@ -50,6 +51,8 @@ export interface ServiceConfig {
   access?: Pick<AccessLog, "lastAccess" | "forget">;
   /** 给平台管理员的告警(应用改为全公司可见时用);不传时不告警 */
   alerts?: Pick<Alerts, "send">;
+  /** 线上应用监控(任务 5.1):应用当前的故障;不传时不显示 */
+  outageOf?: (appName: string) => Outage | undefined;
   now?: () => Date;
 }
 
@@ -132,6 +135,8 @@ export interface AppView {
   /** 已被负责人下线,数据保留,重新发布即恢复 */
   unpublished: boolean;
   disabledReason?: string;
+  /** 线上应用监控确认它现在打不开;正常时没有这一项 */
+  outage?: { since: string; reason: string };
 }
 
 /** 控制台“我的应用”里的一项:自己负责的,或下级员工负责的(自己是他的部门负责人) */
@@ -1090,7 +1095,7 @@ export class PublisherService {
         const { directory } = this.adapters;
         const departments = await directory.departmentsOf(app.ownerId);
         return {
-          ...toAppView(app, this.appUrl(app.host)),
+          ...this.appView(app),
           ownerId: app.ownerId,
           ownerName: (await directory.nameOf(app.ownerId)) ?? app.ownerId,
           ownerActive: await directory.isActive(app.ownerId),
@@ -1715,9 +1720,16 @@ export class PublisherService {
     return user.isAdmin ? "admin" : undefined;
   }
 
+  private appView(app: AppRecord): AppView {
+    const view = toAppView(app, this.appUrl(app.host));
+    // 监控每分钟才跑一轮:刚停用、下线的应用不再显示故障
+    const outage = view.live && !view.disabled && !view.unpublished ? this.config.outageOf?.(app.name) : undefined;
+    return { ...view, ...(outage ? { outage: { since: outage.since.toISOString(), reason: outage.reason } } : {}) };
+  }
+
   private async toMyAppView(user: User, app: AppRecord): Promise<MyAppView> {
     return {
-      ...toAppView(app, this.appUrl(app.host)),
+      ...this.appView(app),
       ownerId: app.ownerId,
       ownerName: (await this.adapters.directory.nameOf(app.ownerId)) ?? app.ownerId,
       isOwner: app.ownerId === user.id,
