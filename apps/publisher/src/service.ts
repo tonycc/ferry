@@ -6,7 +6,7 @@ import { UserError } from "./errors";
 import type { User, WebUser } from "./identity";
 import type { Engine } from "./workflow/engine";
 import type { TemplateFile, TemplateLibrary, TemplateSummary } from "./templates";
-import { pruneArchives } from "./workflow/retention";
+import { pruneAppImages, pruneArchives } from "./workflow/retention";
 import { checkArchiveEntries, checkArchiveLayout, hasCustomZipDockerfile, readZipFile, replaceZipDockerfile, zipEntryNames } from "./zip";
 import {
   audienceKey,
@@ -41,6 +41,8 @@ export interface ServiceConfig {
   uploadTtlMs: number;
   /** 上传后多久还没发布的代码包可以清理,默认 24 小时 */
   archiveGraceMs?: number;
+  /** 每个应用保留最近几个上线版本的镜像,默认 3;0 表示不管镜像(平台也不会留) */
+  imageKeep?: number;
   /** 应用模板。设置后发布时检查 app.yaml 的 template 是否存在 */
   templates?: TemplateLibrary;
   /** 加密应用密钥用;不传时不能保存密钥 */
@@ -1646,6 +1648,18 @@ export class PublisherService {
     }
   }
 
+  /** 发布结束后清理这个应用多余的镜像。清理失败只记日志:下次发布结束时再清 */
+  private async cleanupImages(releaseId: string): Promise<void> {
+    const keep = this.config.imageKeep ?? 3;
+    if (keep === 0) return;
+    try {
+      const release = await this.store.getRelease(releaseId);
+      if (release) await pruneAppImages(this.store, this.adapters.platform, release.appName, keep);
+    } catch (err) {
+      console.error(`清理发布单 ${releaseId} 所属应用的旧镜像时出错`, err);
+    }
+  }
+
   /** 检查并规范化指定范围:去重、部门和人员都要在组织架构里(人员要在职)、至少选一项 */
   private async checkAudience(input: Audience): Promise<Audience> {
     const { directory } = this.adapters;
@@ -1758,6 +1772,7 @@ export class PublisherService {
     const task = start()
       .catch((err) => console.error(`发布单 ${releaseId} 执行出错`, err))
       .then(() => this.cleanupArchives(releaseId))
+      .then(() => this.cleanupImages(releaseId))
       .finally(() => {
         if (this.running.get(releaseId) === task) this.running.delete(releaseId);
       });

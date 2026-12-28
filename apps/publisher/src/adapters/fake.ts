@@ -121,7 +121,42 @@ export class FakePlatform implements DeployPlatform {
       return { ok: false, reason: this.failDeployReason, logs: "error: build failed\nnpm ERR! missing script: build" };
     }
     this.deployedVersion.set(appId, archive.version);
+    this.images.set(appId, (this.images.get(appId) ?? new Set()).add(archive.version));
     return { ok: true };
+  }
+
+  /** 应用 ID → 留着镜像的版本 */
+  readonly images = new Map<string, Set<string>>();
+  /** 切换镜像时要返回的失败;不设就成功 */
+  switchFailure: Extract<CommandResult, { ok: false }> | undefined;
+
+  async switchVersion(appId: string, version: string, options: { databaseId?: string } = {}): Promise<CommandResult | undefined> {
+    if (!this.images.get(appId)?.has(version)) return undefined;
+    this.calls.push(`switchVersion:${version}`);
+    this.deployedWithDatabase.push(options.databaseId);
+    if (this.switchFailure) return this.switchFailure;
+    this.deployedVersion.set(appId, version);
+    return { ok: true };
+  }
+
+  async pruneImages(appId: string, keep: string[]): Promise<void> {
+    const images = this.images.get(appId);
+    if (images) for (const version of images) if (!keep.includes(version)) images.delete(version);
+  }
+
+  /** 部署平台自己的每晚清理开着没有 */
+  platformCleanup = true;
+  failCleanup = false;
+
+  async takeOverDockerCleanup(): Promise<boolean> {
+    const was = this.platformCleanup;
+    this.platformCleanup = false;
+    return was;
+  }
+
+  async cleanupDocker(): Promise<void> {
+    this.calls.push("cleanupDocker");
+    if (this.failCleanup) throw new Error("每晚的 Docker 清理失败");
   }
 
   async runCommand(_appId: string, command: string): Promise<CommandResult> {
@@ -193,6 +228,7 @@ export class FakePlatform implements DeployPlatform {
     this.calls.push(`removeApp:${appId}`);
     for (const [name, id] of this.apps) if (id === appId) this.apps.delete(name);
     this.deployedVersion.delete(appId);
+    this.images.delete(appId);
     this.env.delete(appId);
   }
 

@@ -232,6 +232,37 @@ describe.skipIf(!enabled)("Dokploy 适配器(真实实例)", () => {
     expect(left).toEqual([second, third].map((f) => f.split("/").pop()).sort());
   }, 3 * 60_000);
 
+  it("切换镜像:不重新构建就回到旧版本,用现在的环境变量;启动即崩溃后 1 分钟内恢复;多余的镜像清掉", async () => {
+    const appName = (await client.query<{ appName: string }>("application.one", { applicationId: appId! })).appName;
+    const images = () => docker("image", "ls", "--format", "{{.Tag}}", "--filter", `reference=${appName}:ferry-*`).trim().split("\n").sort();
+    const v3 = zipOf({ Dockerfile: GOOD_DOCKERFILE, "server.js": SERVER_JS.replace("ok: true", 'ok: "v3"') });
+    expect(await platform.deploy(appId!, { version: "v3", zip: v3 })).toEqual({ ok: true });
+    expect(images()).toEqual(["ferry-v1", "ferry-v3"]);
+
+    await platform.setEnv(appId!, { B: "changed" });
+    const before = (await client.query<unknown[]>("deployment.all", { applicationId: appId! })).length;
+    expect(await platform.switchVersion(appId!, "v1", { databaseId })).toEqual({ ok: true });
+    expect(await waitFor(async () => (await get(HOST)).status === 200)).toBe(true);
+    expect(JSON.parse((await get(HOST)).body)).toEqual({ ok: true, b: "changed" });
+    // 没有新的部署记录:没有构建
+    expect(await client.query<unknown[]>("deployment.all", { applicationId: appId! })).toHaveLength(before);
+    expect(await platform.switchVersion(appId!, "v2")).toBeUndefined();
+
+    const crash = zipOf({ Dockerfile: GOOD_DOCKERFILE, "server.js": 'console.log("FERRY_CRASH_MARKER"); process.exit(1);' });
+    const crashed = await platform.deploy(appId!, { version: "v4", zip: crash });
+    expect(crashed).toMatchObject({ ok: false, reason: "start" });
+    expect(crashed.ok === false && crashed.logs).toContain("FERRY_CRASH_MARKER");
+    const restoreStarted = Date.now();
+    expect(await platform.switchVersion(appId!, "v3")).toEqual({ ok: true });
+    expect(await waitFor(async () => (await get(HOST)).status === 200)).toBe(true);
+    expect(Date.now() - restoreStarted).toBeLessThan(60_000);
+    expect(JSON.parse((await get(HOST)).body)).toEqual({ ok: "v3", b: "changed" });
+
+    await platform.pruneImages(appId!, ["v3"]);
+    expect(images()).toEqual(["ferry-v3"]);
+    expect((await get(HOST)).status).toBe(200);
+  }, 10 * 60_000);
+
   it("停止后无法访问,启动后恢复", async () => {
     await platform.stopApp(appId!);
     expect(await waitFor(async () => (await get(HOST)).status !== 200)).toBe(true);

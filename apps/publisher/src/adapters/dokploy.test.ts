@@ -897,6 +897,104 @@ describe("删除数据库和项目", () => {
   });
 });
 
+describe("按版本留镜像、切换镜像(任务 5.3)", () => {
+  /** 假 Dokploy:missing 表示要切换的镜像已经不在了;reload 之后才出现新容器 */
+  function world(options: { missing?: boolean; crash?: boolean; script?: string } = {}) {
+    let updated = false;
+    const update = () => (updated = true);
+    const tasks = () => (options.crash ? ["t1", "t2"].map((id) => ({ containerId: id, state: "shutdown", currentState: "Failed 1 second ago" })) : NEW_TASK_RUNNING());
+    const fake = fakeDokploy({
+      "application.one": APP_ONE,
+      "deployment.all": () => (updated ? [{ deploymentId: "new", status: "done" }] : []),
+      "application.dropDeployment": update,
+      "application.reload": update,
+      "application.readLogs": () => "",
+      "docker.getServiceContainersByAppName": () => (updated ? tasks() : []),
+      "schedule.create": () => ({ scheduleId: "s1" }),
+      "schedule.runManually": () => ({ status: options.script ?? "done", deploymentId: "d1" }),
+      // Dokploy 的任务日志里可能带着脚本本身,只认单独一行的标记
+      "deployment.readLogs": () => `docker image inspect x || echo FERRY_IMAGE_MISSING\n${options.missing ? "FERRY_IMAGE_MISSING\n" : ""}`,
+      "schedule.delete": () => true,
+    });
+    const scripts = () => fake.called("schedule.create").map((c) => String(c.input.script));
+    return { ...fake, scripts };
+  }
+
+  it("部署成功后给镜像打上版本标签;启动即崩溃的不打", async () => {
+    const ok = world();
+    expect(await ok.platform.deploy("a1", ARCHIVE)).toEqual({ ok: true });
+    expect(ok.scripts()).toEqual(["set -eu\ndocker tag ledger-x1:latest ledger-x1:ferry-v1"]);
+
+    const crashed = world({ crash: true });
+    expect(await crashed.platform.deploy("a1", ARCHIVE)).toMatchObject({ ok: false, reason: "start" });
+    expect(crashed.scripts().filter((s) => s.includes("docker tag"))).toEqual([]);
+  });
+
+  it("打标签失败不影响部署结果", async () => {
+    const { platform } = world({ script: "error" });
+    expect(await platform.deploy("a1", ARCHIVE)).toEqual({ ok: true });
+  });
+
+  it("切换:latest 指回那个版本的镜像,再 reload,不上传、不构建", async () => {
+    const { platform, called, scripts, calls } = world();
+    expect(await platform.switchVersion("a1", "v1")).toEqual({ ok: true });
+    expect(scripts().at(-1)).toBe("set -eu\ndocker tag ledger-x1:ferry-v1 ledger-x1:latest");
+    expect(called("application.reload")[0]?.input).toEqual({ applicationId: "a1", appName: "ledger-x1" });
+    expect(called("application.dropDeployment")).toHaveLength(0);
+    // 资源上限在更新服务之前设好
+    const order = calls.map((c) => c.procedure);
+    expect(order.indexOf("application.update")).toBeLessThan(order.indexOf("application.reload"));
+  });
+
+  it("镜像不在了:返回 undefined,线上什么都没动", async () => {
+    const { platform, called, scripts } = world({ missing: true });
+    expect(await platform.switchVersion("a1", "v1")).toBeUndefined();
+    expect(scripts().filter((s) => s.includes("docker tag"))).toEqual([]);
+    expect(called("application.update")).toHaveLength(0);
+    expect(called("application.reload")).toHaveLength(0);
+  });
+
+  it("切换过去的版本启动即崩溃:返回失败", async () => {
+    const { platform } = world({ crash: true });
+    expect(await platform.switchVersion("a1", "v1")).toMatchObject({ ok: false, reason: "start" });
+  });
+
+  it("清理:只留下给出的版本;版本号不安全时不执行脚本", async () => {
+    const { platform, scripts, called } = world();
+    await platform.pruneImages("a1", ["v2", "v3"]);
+    expect(scripts()[0]).toContain("--filter 'reference=ledger-x1:ferry-*'");
+    expect(scripts()[0]).toContain('case "$image" in ledger-x1:ferry-v2|ledger-x1:ferry-v3) continue;; esac');
+    await expect(platform.pruneImages("a1", ["v1; rm -rf /"])).rejects.toThrow("不合法");
+    await expect(platform.switchVersion("a1", "$(id)")).rejects.toThrow("不合法");
+    expect(called("schedule.create")).toHaveLength(1);
+  });
+
+  it("keepImages 关掉时不打标签、不切换、不清理", async () => {
+    const { client, called } = world();
+    const platform = new DokployPlatform(client, { isolateApps: false, keepImages: false, pollIntervalMs: 0, stableMs: 0, sleep: async () => {} });
+    expect(await platform.deploy("a1", ARCHIVE)).toEqual({ ok: true });
+    expect(await platform.switchVersion("a1", "v1")).toBeUndefined();
+    await platform.pruneImages("a1", []);
+    expect(called("schedule.create")).toHaveLength(0);
+  });
+
+  it("接管每晚清理:开着才关;自己清理时留下应用镜像", async () => {
+    let enabled = true;
+    const { platform, called } = fakeDokploy({
+      "settings.getWebServerSettings": () => ({ enableDockerCleanup: enabled }),
+      "settings.updateDockerCleanup": (input) => ((enabled = input.enableDockerCleanup as boolean), true),
+      "schedule.create": () => ({ scheduleId: "s1" }),
+      "schedule.runManually": () => ({ status: "done" }),
+      "schedule.delete": () => true,
+    });
+    expect(await platform.takeOverDockerCleanup()).toBe(true);
+    expect(await platform.takeOverDockerCleanup()).toBe(false);
+    expect(called("settings.updateDockerCleanup").map((c) => c.input)).toEqual([{ enableDockerCleanup: false }]);
+    await platform.cleanupDocker();
+    expect(called("schedule.create")[0]?.input.script).toContain("docker image prune --all --force --filter 'label!=ferry.app'");
+  });
+});
+
 describe("网络隔离", () => {
   const scheduleOk = (status = "done") => ({
     "schedule.create": () => ({ scheduleId: "s1" }),
@@ -951,7 +1049,7 @@ describe("网络隔离", () => {
     const { platform, called } = world({ networks: [{ networkId: "old", name: "ferry-ledger" }], traefik: ["ferry-ledger"], appNetworks: ["extra"] });
     await platform.deploy("a1", ARCHIVE);
     expect(called("network.create")).toHaveLength(0);
-    expect(called("schedule.create")).toHaveLength(0);
+    expect(called("schedule.create").filter((c) => c.input.command === "ferry-network")).toHaveLength(0);
     expect(called("application.update")[0]?.input).toMatchObject({ networkIds: ["extra", "old"] });
   });
 

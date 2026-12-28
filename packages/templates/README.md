@@ -27,6 +27,7 @@ agent 为员工新建应用时,从这里的模板起步。模板定得越死,自
 - 每个模板带 `package-lock.json`,构建时用 `npm ci` 按它安装。改了模板的 `package.json`,或者要更新依赖,在模板目录里运行
   `npm update --package-lock-only`(用 npm 官方源,不要用镜像源:锁文件里会记下下载地址)。
 - 没有锁文件的老应用按 `package.json` 安装;锁文件用不了时(和 `package.json` 对不上、缺 Linux 用的依赖)去掉它再装,构建日志里有说明。
+- Dockerfile 最后一个阶段要有 `LABEL ferry.app=1`:Ferry 每晚清理时靠它认出应用镜像,没有的话旧版本的镜像会被删掉,回滚要重新构建。
 - Dockerfile 里的基础镜像写到小版本(如 `node:22.24.0-alpine3.25`),要更新时改所有模板。
 
 改了 Dockerfile、依赖或基础镜像后运行 `bash scripts/check-template-builds.sh`(需要 Docker),它实际构建上面几种情况;CI 也会跑。

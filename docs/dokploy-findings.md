@@ -136,11 +136,28 @@ mv <文件>.tmp <文件>
   线上应用监控(任务 5.1)看整轮:一个容器都没列出来时当作查询出错。`error` 在正常退出(`Complete`)的任务上可能是 `Error:`,没有内容。
 - **崩溃时线上版本也没了**。Dokploy 的服务更新配置是 `start-first` 加 `FailureAction: rollback`,
   但每个版本的镜像标签都是 `<appName>:latest`,Swarm 回滚回去的还是新的坏镜像:旧容器被停掉,服务上只剩反复崩溃的新容器。
-  所以 Ferry 在新版本启动即崩溃时,要自己用保存的上一个代码包重新部署(和健康检查失败时一样)。构建失败时线上版本不受影响。
+  所以 Ferry 在新版本启动即崩溃时,要自己把上一个版本部署回去(和健康检查失败时一样;切换镜像见“按版本切换镜像”)。构建失败时线上版本不受影响。
 - **崩溃时读到的日志是几次启动混在一起的**。`application.readLogs` 返回所有任务的输出,每行带 Docker 的时间戳,顺序可能是乱的。
   按时间排序、只保留最后一次启动的输出后,通常只剩二三十行,第一屏就是报错。
 - **`postgres.deploy` 只等 45 秒**。机器忙(多个应用同时构建)时新数据库启动更慢,接口返回 500
   (`did not converge within 45000ms`),但容器随后会正常运行。适配器在这种情况下继续等容器运行起来,不直接让发布失败。
+
+## 按版本切换镜像(任务 5.3)
+
+读 v0.31.3 的源码并实测:
+
+- **不能让 Dokploy 直接“部署”一个本机镜像**:来源类型改成 `docker` 后 `application.deploy` 会先 `docker pull`,只在本机有的镜像拉不到。
+  Dokploy 自带的回滚(`rollback`)要配镜像仓库。
+- **`application.reload` 可以用**:它不构建、不拉取、不排构建队列,也不产生部署记录,只用 `<appName>:latest` 和现在的环境变量、
+  资源上限更新 Swarm 服务。所以 Ferry 部署成功后打标签 `<appName>:ferry-<版本>`,回滚时先 `docker tag` 把 `latest` 指回去,再调 `reload`。
+- **不要让服务直接用版本标签**。试过把 `dockerImage` 设成 `<appName>:ferry-v1` 再 `redeploy`,能切换;但下一次发布启动即崩溃时,
+  Swarm 的 `FailureAction: rollback` 会真的换回 v1,起来一个新容器,Ferry 就把崩溃的新版本误判为部署成功。都用 `latest` 就没有这个问题。
+- **Dokploy 默认每晚清理 Docker**(`settings.getWebServerSettings` 的 `enableDockerCleanup`,默认 `true`,23:50 执行),
+  其中 `docker image prune --all` 会删掉所有没在运行的镜像。用 `settings.updateDockerCleanup` 关掉,当场生效。
+  Ferry 自己清理时用 `--filter 'label!=ferry.app'` 留下应用镜像,标记写在模板的 Dockerfile 里。
+- **旧镜像要用 `docker image rm --force` 删**:Swarm 会留着旧版本已退出的容器,不加就删不掉它们用过的镜像;还有容器在运行的镜像,加了也不会删。
+- 用静态模板实测:切换约 20 到 30 秒,期间每 0.25 秒请求一次没有失败;基础镜像已被清掉、也拉不到时,重新构建会失败,切换仍然成功。
+
 
 ## 健康检查(任务 1.9)
 
@@ -193,7 +210,7 @@ Ferry 的做法(任务 2.12,实测有效):先 `postgres.stop`,再用 `dokploy-se
 
 - `application.stop` 后通过域名无法访问,`application.start` 后恢复,不需要重新构建(任务 1.4 的集成测试覆盖)。
 - **构建失败时,线上正在运行的旧版本不受影响**,仍能正常访问。所以只有健康检查失败(新版本已经替换上线)时才需要回滚。
-- `application.reload`、`postgres.stop` 等接口存在,还没有实测。
+- `postgres.stop` 等接口存在,还没有实测。
 
 ## 适配器的实现(任务 1.4)
 

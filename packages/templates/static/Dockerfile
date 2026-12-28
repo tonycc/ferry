@@ -25,5 +25,7 @@ WORKDIR /app
 COPY package.json ./
 COPY --from=build /app/dist ./dist
 COPY public ./public
+# Ferry 每晚清理镜像时留下带这个标记的(各版本的镜像留着回滚用)
+LABEL ferry.app=1
 USER node
 CMD ["node", "dist/server.js"]

@@ -72,6 +72,11 @@ const envSchema = z.object({
   BACKUP_MIN_FREE_GB: z.coerce.number().min(0).default(5),
   /** 线上应用打不开超过几分钟还没恢复,告警平台管理员(任务 5.1);负责人在确认打不开时就会收到通知 */
   APP_DOWN_ALERT_MINUTES: z.coerce.number().positive().default(30),
+  /**
+   * 每个应用保留最近几个上线版本的镜像,回滚时直接切换、不重新构建(任务 5.3)。大于 0 时 Ferry 会关掉 Dokploy 的
+   * 每晚清理(它会删掉所有没在运行的镜像),改由自己清理。0 表示不留镜像,也不动 Dokploy 的设置
+   */
+  APP_IMAGE_KEEP: z.coerce.number().int().min(0).default(3),
   /** 上传地址的有效期 */
   UPLOAD_TTL_MINUTES: z.coerce.number().int().default(15),
   MAX_APPS_PER_USER: z.coerce.number().int().default(5),

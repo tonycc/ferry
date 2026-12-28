@@ -184,6 +184,10 @@ describe("发布流程里的告警", () => {
       if (++deploys === 2) throw new Error("Dokploy 连不上");
       return deploy(...args);
     };
+    // 恢复时先切换镜像,出错了再重新构建:两条路都连不上
+    adapters.platform.switchVersion = async () => {
+      throw new Error("Dokploy 连不上");
+    };
     const view = await publish("v2");
     expect(view.error?.type).toBe("rollback_failed");
     expect(view.error?.message).toContain("迁移前备份数据库失败");
