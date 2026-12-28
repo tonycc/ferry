@@ -159,6 +159,22 @@ mv <文件>.tmp <文件>
 - 用静态模板实测:切换约 20 到 30 秒,期间每 0.25 秒请求一次没有失败;基础镜像已被清掉、也拉不到时,重新构建会失败,切换仍然成功。
 
 
+## 应用的持久目录(任务 5.11)
+
+2026-12-28 在 v0.31.3 上实测:
+
+- `mounts.create {type: "volume", volumeName, mountPath, serviceType: "application", serviceId}` 给应用挂一个命名卷,下次部署或 `application.reload` 时生效;
+  `application.one` 的返回里有 `mounts`。重新部署、`application.reload`(切换镜像)后都还挂着。
+- `application.delete` 删掉应用和挂载记录,**不删卷**。同名的卷再挂到新建的应用上,文件都在。
+- Swarm 自动建的卷属主是 root,应用以 `node`(uid 1000)运行,写不进去。所以部署前由 Ferry 先建好卷、改好属主。
+- Dokploy 的容器看不到卷的内容。要读写卷时,用 Dokploy 自己的镜像再起一个一次性容器(`--volumes-from` Dokploy 的容器,加上要读写的卷),
+  那个镜像里有 `rsync`,本机也一定有这个镜像。起一次约 0.3 秒。
+- Traefik 默认 60 秒内没收完一个请求就断开:限速 700 KB/s 传 50 MB,第 60 秒失败(499);入口加 `respondingTimeouts.readTimeout: 20m` 后 73 秒传完。安装脚本会加上。
+- Dokploy 的“清理卷”执行的是 `docker volume prune --all --force`,没有容器在用的卷(下线、停用的应用)会被删掉。Dokploy 不会自动执行它。
+
+备份用 `rsync --link-dest` 做快照:每份都是完整的目录,没变过的文件是指向上一份的硬链接。先备份数据库、后复制文件:
+应用里的文件写入后不改、删除后过几天才清理,所以备份里的数据库记录的文件,快照里都有。
+
 ## 健康检查(任务 1.9)
 
 Ferry 经统一入口(Traefik,本机是 `http://127.0.0.1:80`)访问应用的健康检查路径,请求头 `Host` 设为应用域名。

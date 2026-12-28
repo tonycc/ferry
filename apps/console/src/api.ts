@@ -109,6 +109,7 @@ export interface NotificationItem {
     | "app.transfer_out"
     | "app.down"
     | "app.recovered"
+    | "app.storage"
     | "alert"
     | "alert.company";
   alert: boolean;
@@ -166,6 +167,26 @@ export interface AppNotifyStats {
   /** 最近 7 天 */
   sentWeek: number;
   failuresWeek: { reason: string; count: number }[];
+}
+
+/** 应用的文件空间(任务 5.11) */
+export interface AppStorageView {
+  limitBytes: number;
+  /** 上限是管理员给这个应用单独设的 */
+  custom: boolean;
+  defaultLimitBytes: number;
+  /** 还没有文件目录时没有:下次发布时建 */
+  usedBytes?: number;
+  /** 每小时统计一次 */
+  measuredAt?: string;
+}
+
+/** “应用配置”页 */
+export interface AppSettingsView {
+  /** 每个应用的文件空间默认上限 */
+  filesLimitBytes: number;
+  /** 所有应用,占用多的在前 */
+  apps: (AppStorageView & { name: string; unpublished: boolean })[];
 }
 
 /** 转交弹窗:现负责人和可以转给的在职同事 */
@@ -240,6 +261,8 @@ export type AuditAction =
   | "app.enable"
   | "app.notify_off"
   | "app.notify_on"
+  | "app.files_limit"
+  | "app_config.update"
   | "app.delete"
   | "app.transfer"
   | "app.download"

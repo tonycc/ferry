@@ -694,7 +694,12 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       return setupResult.adapters.platform.env.get(app!.platform.appId!) ?? {};
     };
     /** Ferry 每次都注入的:应用发钉钉通知的地址和令牌(任务 3.17) */
-    const FERRY_ENV = { FERRY_NOTIFY_URL: "https://ledger.apps.test/__ferry/notify", FERRY_APP_TOKEN: expect.stringMatching(/^ferry_app_/) };
+    const FERRY_ENV = {
+      FERRY_DATA_DIR: "/data",
+      FERRY_NOTIFY_URL: "https://ledger.apps.test/__ferry/notify",
+      FERRY_STORAGE_URL: "https://ledger.apps.test/__ferry/storage",
+      FERRY_APP_TOKEN: expect.stringMatching(/^ferry_app_/),
+    };
 
     it("控制台上配置的密钥在发布时注入环境变量;列表只有名称和时间,发布单和存储里都没有原文", async () => {
       const s = setup();

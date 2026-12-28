@@ -1,5 +1,5 @@
 /**
- * 每天的定时本机备份(任务 2.16):每个数据库在运行的应用,以及 Ferry 自己的数据库和代码包,每天备份一份,
+ * 每天的定时本机备份(任务 2.16):每个数据库在运行的应用(连同它的文件目录,任务 5.11),以及 Ferry 自己的数据库和代码包,每天备份一份,
  * 存在 Dokploy 所在服务器上,和迁移前备份分开放;超过保留天数的清掉,每个目录至少留最新一份。
  *
  * Ferry 每小时调一次 tick:北京时间到了备份时间、这天还没备份完就备份一轮。这天已经备份过的跳过(重启后也一样),
@@ -23,9 +23,9 @@ const SELF_JOB = job(SELF);
 const RETRY = "(详见 Ferry 日志,下个小时重试)";
 
 export interface DailyBackupOptions {
-  platform: Pick<DeployPlatform, "prepareDailyBackup" | "dailyBackupDatabase" | "dailyBackupSelf">;
-  /** 要备份的应用:有数据库、没下线的(停用的应用数据库还在运行,也备份) */
-  apps: () => Promise<{ name: string; databaseId: string }[]>;
+  platform: Pick<DeployPlatform, "prepareDailyBackup" | "dailyBackupDatabase" | "dailyBackupFiles" | "dailyBackupSelf">;
+  /** 要备份的应用:部署过、没下线的(停用的应用数据库还在运行,也备份);没有数据库的只备份文件目录 */
+  apps: () => Promise<{ name: string; databaseId?: string }[]>;
   /** Ferry 在容器里运行时它的容器名和代码包目录;不在容器里(本机开发)时不备份 Ferry 自己 */
   self?: { container: string; archiveDir: string };
   alerts: Pick<Alerts, "jobStatus">;
@@ -36,7 +36,7 @@ export interface DailyBackupOptions {
 }
 
 export class DailyBackup {
-  /** 当前这一天、这天里已经备份好的(数据库 ID,或 Ferry 自己)、这天是否已经完整备份过一轮 */
+  /** 当前这一天、这天里已经备份好的(数据库 ID,没有数据库的是应用名,或 Ferry 自己)、这天是否已经完整备份过一轮 */
   private day?: string;
   private done = new Set<string>();
   private complete = false;
@@ -91,13 +91,16 @@ export class DailyBackup {
     let ok = apps !== undefined;
     const failed = new Map<string, string>();
     for (const app of apps ?? []) {
-      if (this.done.has(app.databaseId)) continue;
+      const key = app.databaseId ?? app.name;
+      if (this.done.has(key)) continue;
       try {
-        await platform.dailyBackupDatabase(app.databaseId, day);
-        this.done.add(app.databaseId);
+        // 先数据库、后文件:这样备份里的数据库记录的文件都在(文件写入后不改,删除后过一段时间才清理)
+        if (app.databaseId) await platform.dailyBackupDatabase(app.databaseId, day);
+        await platform.dailyBackupFiles(app.name, day);
+        this.done.add(key);
         await alerts.jobStatus(appJob(app.name));
       } catch (err) {
-        log.error(`应用 ${app.name} 的数据库定时备份失败: ${(err as Error).message}`);
+        log.error(`应用 ${app.name} 定时备份失败: ${(err as Error).message}`);
         failed.set(app.name, (err as Error).message);
       }
     }
@@ -125,7 +128,7 @@ export class DailyBackup {
   }
 
   /** 要备份的应用;读不到时告警,返回 undefined */
-  private async listApps(): Promise<{ name: string; databaseId: string }[] | undefined> {
+  private async listApps(): Promise<{ name: string; databaseId?: string }[] | undefined> {
     try {
       const apps = await this.options.apps();
       await this.options.alerts.jobStatus(LIST_JOB);

@@ -239,6 +239,13 @@
       "when": 1798429347428,
       "tag": "0033_app_outages",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1798444515896,
+      "tag": "0034_app_storage",
+      "breakpoints": true
     }
   ]
 }

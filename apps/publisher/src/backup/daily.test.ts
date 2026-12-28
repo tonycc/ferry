@@ -93,7 +93,7 @@ describe("每天的定时备份", () => {
       "[告警] 定时备份(应用 crm)失败:pg-crm 定时备份失败(详见 Ferry 日志,下个小时重试)",
       "[告警] 定时备份(Ferry 自己的数据库和代码包)失败:ferry 定时备份失败(详见 Ferry 日志,下个小时重试)",
     ]);
-    expect(logs.some((m) => m.includes("应用 crm 的数据库定时备份失败"))).toBe(true);
+    expect(logs.some((m) => m.includes("应用 crm 定时备份失败"))).toBe(true);
 
     at("2026-12-10T20:05:00Z");
     await backup.tick();

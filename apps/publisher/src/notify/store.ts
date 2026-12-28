@@ -22,6 +22,8 @@ export const NOTICE_KINDS = [
   /** 线上应用打不开、恢复(任务 5.1) */
   "app.down",
   "app.recovered",
+  /** 文件空间快用完、用完了(任务 5.11) */
+  "app.storage",
   /** 告警 */
   "alert",
   /** 告警:员工把应用改为全公司可见 */
@@ -44,6 +46,7 @@ export const DEFAULT_PUSH_KINDS: readonly NoticeKind[] = [
   /** 线上应用打不开、恢复(任务 5.1) */
   "app.down",
   "app.recovered",
+  "app.storage",
   "alert",
   "alert.company",
 ];

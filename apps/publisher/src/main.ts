@@ -14,6 +14,9 @@ import { DockerCleanup } from "./images/cleanup";
 import { Alerts } from "./alerts";
 import { AppMonitor } from "./monitor/app-monitor";
 import { MemoryOutageStore, type OutageStore } from "./monitor/store";
+import { AppStorage } from "./storage/app-storage";
+import { MemoryStorageStore, type StorageStore } from "./storage/store";
+import { PostgresStorageStore } from "./db/postgres-storage-store";
 import { PostgresOutageStore } from "./db/postgres-outage-store";
 import { MemoryAuditStore, type AuditStore } from "./audit/store";
 import { PostgresAuditStore } from "./db/postgres-audit-store";
@@ -87,6 +90,7 @@ let setupStore: SetupStore = new MemorySetupStore();
 let dingtalkStore: DingTalkSettingsStore = new MemoryDingTalkSettingsStore();
 let notificationStore: NotificationStore = new MemoryNotificationStore();
 let outageStore: OutageStore = new MemoryOutageStore();
+let storageStore: StorageStore = new MemoryStorageStore();
 if (config.DATABASE_URL) {
   // 启动时自动执行尚未执行的数据库迁移
   const database = await openDatabase(config.DATABASE_URL);
@@ -98,6 +102,7 @@ if (config.DATABASE_URL) {
   dingtalkStore = new PostgresDingTalkSettingsStore(database.db);
   notificationStore = new PostgresNotificationStore(database.db);
   outageStore = new PostgresOutageStore(database.db);
+  storageStore = new PostgresStorageStore(database.db);
 } else {
   notices.warn("未设置 DATABASE_URL:内存存储,重启后数据丢失", "未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
   store = new MemoryStore();
@@ -236,6 +241,9 @@ const monitor = new AppMonitor({
   escalateMs: config.APP_DOWN_ALERT_MINUTES * 60_000,
 });
 await monitor.init();
+// 应用文件空间的上限和用量(任务 5.11)
+const storage = new AppStorage({ store: storageStore, apps: store, platform: adapters.platform, notifier: notifications, alerts, audit });
+await storage.init();
 const service: PublisherService = new PublisherService(store, engine, adapters, {
   appsDomain: instance.appsDomain,
   appsUrlScheme: instance.appsUrlScheme,
@@ -250,6 +258,7 @@ const service: PublisherService = new PublisherService(store, engine, adapters, 
   audit,
   access,
   alerts,
+  storage,
   outageOf: (name) => monitor.outageOf(name),
 });
 
@@ -403,6 +412,7 @@ const server = buildServer(service, identity, {
   analytics: new AnalyticsService(store, directory),
   notifications,
   appNotifier,
+  storage,
   version: runtimeVersion.version,
   maxArchiveBytes: config.MAX_ARCHIVE_MB * 1024 * 1024,
   gateway,
@@ -542,6 +552,13 @@ if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "do
   const backup = () => void backups.tick().catch((err: Error) => server.log.error(`定时备份出错: ${err.message}`));
   setTimeout(backup, 5 * 60_000).unref();
   setInterval(backup, 3600_000).unref();
+}
+
+// 应用文件占用(任务 5.11):启动 3 分钟后统计一次,之后每小时一次
+if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "dokploy") {
+  const measure = () => void storage.tick().catch((err: Error) => server.log.error(`统计应用文件占用出错: ${err.message}`));
+  setTimeout(measure, 3 * 60_000).unref();
+  setInterval(measure, 3600_000).unref();
 }
 
 // 接管 Dokploy 的每晚 Docker 清理,留下应用各版本的镜像(任务 5.3)。每半小时查一次,到点才清理

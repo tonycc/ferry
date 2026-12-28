@@ -97,7 +97,7 @@ bash scripts/install.sh
 
    *(如果同机上的其他 Docker 容器需要访问云内网数据库/服务,按需加上 `ALLOW_EGRESS_V4_CIDRS="..."` 或 `BLOCK_PRIVATE_EGRESS=0`;公网服务器务必在云安全组禁止公网访问 `3000` 端口。)*
 
-2. **在宿主机 Nginx 新增一个独立站点配置**(不动原有站点;注意 `443` 须反代到 `https://127.0.0.1:18443` 避免跳 HTTPS 死循环,且设置 `client_max_body_size` 以允许上传代码包):
+2. **在宿主机 Nginx 新增一个独立站点配置**(不动原有站点;注意 `443` 须反代到 `https://127.0.0.1:18443` 避免跳 HTTPS 死循环,且设置 `client_max_body_size`:员工往应用里传文件,单个最大 100 MB):
 
    ```nginx
    server {
@@ -113,7 +113,7 @@ bash scripts/install.sh
        ssl_certificate     /path/to/fullchain.pem;
        ssl_certificate_key /path/to/privkey.key;
 
-       client_max_body_size 30m;
+       client_max_body_size 110m;
 
        location / {
            proxy_pass https://127.0.0.1:18443;
@@ -379,6 +379,22 @@ docker compose up -d ferry
 之后用服务器 IP 或其他没配置的域名访问,Ferry 回 404;应用域名下不存在的应用回“应用不存在”;
 应用只开了 http 却被用 https 打开时,跳到 http 的地址。
 
+**升级到带应用文件空间的版本(任务 5.11)时**,有两处要手动改,`upgrade.sh` 不会改它们:
+
+- **前置 Nginx 的 `client_max_body_size`**:以前文档里写的是 `30m`,改成 `110m` 再重载 Nginx。不改的话,员工往应用里传超过 30 MB 的文件会被 Nginx 拒绝(413),
+  应用里会提示“服务器入口不允许上传这么大的文件,请联系平台管理员调大”。
+- **Traefik 收请求的时限**(前面没有 Nginx、员工直接连 Traefik 时才要改):Traefik 默认 60 秒内没收完就断开,网速慢的人传不完大文件。
+  在 `/etc/dokploy/traefik/traefik.yml` 的 `web`、`websecure` 两个入口的 `address` 下面各加上下面几行(和 `address` 对齐),
+  再 `docker restart dokploy-traefik`(所有应用会断开几秒)。新装的服务器安装脚本已经加好了。
+
+  ```yaml
+      transport:
+        respondingTimeouts:
+          readTimeout: 20m
+  ```
+
+已经在用的应用不用动:下次发布或回滚时会自动得到文件目录;以前把文件存在数据库里的照常能用。
+
 **回退**:把 `FERRY_IMAGE` 改回旧标签再 `docker compose up -d ferry`。如果新版本加了数据库迁移,旧版本可能读不了新的表结构,
 这时要用升级前的备份恢复数据库(恢复会丢掉升级之后的记录)。
 回退到 2026-11 下旬之前的版本时,`docker-compose.yml` 也要换回那个版本的(`deploy/` 目录和镜像标签一起取),
@@ -386,18 +402,22 @@ docker compose up -d ferry
 
 **备份**:都存在服务器本机,防不了服务器硬盘损坏(异地备份见任务 3.4)。建议定期把 `/etc/dokploy/ferry-backups` 复制到另一台机器。
 
-- **每天的定时备份**:北京时间凌晨 3 点后,Ferry 备份每个数据库在运行的应用(已下线的跳过,停用的照常备份),以及 Ferry 自己的数据库和代码包。
+- **每天的定时备份**:北京时间凌晨 3 点后,Ferry 备份每个应用的数据库和上传的文件(已下线的跳过,停用的照常备份),以及 Ferry 自己的数据库和代码包。
   存在 `/etc/dokploy/ferry-backups/` 下:
 
   | 内容 | 位置 |
   |---|---|
   | 应用的数据库 | `<数据库服务名>/daily/<日期>.sql.gz` |
+  | 应用上传的文件 | `_app-files/<应用名>/daily/<日期>/` |
   | Ferry 自己的数据库 | `_ferry-db/daily/<日期>.sql.gz` |
   | 代码包(回滚要用) | `_ferry-archives/daily/<日期>.tar` |
 
   保留 `DAILY_BACKUP_KEEP_DAYS`(默认 14)天,每个目录至少留最新一份;管理员删除应用时,它的备份一起删掉。
   备份目录所在磁盘的剩余空间低于 `BACKUP_MIN_FREE_GB`(默认 5)时这一轮不备份;备份失败的每小时重试。这两种情况都告警,每个应用的备份分开告警(见上面“看日志”)。
+  应用上传的文件每天一个目录,打开看都是完整的,但没变过的文件和前一天的共用(硬链接),只有新增和改动的占空间。
+  复制到另一台机器时要保留硬链接(`rsync -aH`),不然每一天都会变成完整的一份。
 - **迁移前备份**:应用每次迁移数据库前备份一份,在 `<数据库服务名>/` 下(定时备份的上一级),每个数据库留最近 `BACKUP_KEEP`(默认 5)份。
+  上传的文件同时留一份,在 `_app-files/<应用名>/<时间>/`,`<时间>` 和数据库备份的文件名相同。
 - **升级前备份**:`upgrade.sh` 每次升级前给 Ferry 的数据库备份一份,在 `deploy/backups/` 下,只留最近 `UPGRADE_BACKUP_KEEP`(默认 10,如 `sudo UPGRADE_BACKUP_KEEP=20 ./upgrade.sh`)份,
   新的备份成功后才删更早的;备份失败时中止升级,一份都不删。
   `upgrade.sh` 只在你把新的 `deploy/` 目录拷到服务器上时才会更新;换上新脚本后第一次升级,会把已经积下的升级前备份删到只剩 10 份,想保留的先挪到别处。
@@ -408,7 +428,7 @@ docker compose up -d ferry
 
 数据库服务名就是 Dokploy 上这个应用的数据库的名称(形如 `ledger-db-x1y2z3`),可以按应用名找:`ls /etc/dokploy/ferry-backups/ | grep <应用名>`。
 
-**恢复一个应用的数据库**(会丢掉备份之后写进去的数据):
+**恢复一个应用的数据库和文件**(会丢掉备份之后写进去的数据):
 
 1. 在控制台“管理全部应用”里停用这个应用,免得恢复时还有人在写。
 2. 执行(把 `<数据库服务名>`、`<日期>` 换成实际的):
@@ -426,7 +446,15 @@ docker compose up -d ferry
      echo "恢复完成"
    ```
 
-3. 在控制台恢复这个应用。
+3. 应用有上传的文件时,把同一份备份里的文件也放回去(只补上现在没有的;应用里的文件写入后不会改动,所以已有的不用覆盖):
+
+   ```bash
+   app=<应用名>
+   files=/etc/dokploy/ferry-backups/_app-files/$app/daily/<日期>   # 用迁移前备份时换成 $app/ 下时间相同的那个目录
+   [ -d "$files" ] && docker run --rm -v "ferry-files-$app:/files" -v "$files:/backup:ro" postgres:16 cp -a -n /backup/. /files/ && echo "文件恢复完成"
+   ```
+
+4. 在控制台恢复这个应用。
 
 恢复的是备份那天的表结构。如果备份之后发布过改了表结构的版本,恢复后线上的代码可能和表对不上:
 让负责人重新发布一次(迁移会重新执行),或者回滚到备份那天的版本。
@@ -454,6 +482,12 @@ docker run --rm -i -v ferry-platform_archives:/a alpine tar xf - -C /a < /etc/do
 ```
 
 数据库里有员工的个人数据:手机号、密码哈希、审计日志,以及谁哪天打开过哪个应用(访问记录,保留 180 天,过期自动删除)。备份文件也要按这类数据保管。
+
+**应用上传的文件**:每个应用一个 Docker 卷 `ferry-files-<应用名>`,挂在应用容器的 `/data`。下线后还在,管理员彻底删除应用时才连同备份一起删掉。
+每个应用能用多少空间在控制台“应用配置”页设置(默认 5 GB),也能给单个应用单独调。
+
+**不要在 Dokploy 上点清理数据卷(Clean unused volumes)**,也不要运行 `docker volume prune --all`:已下线、已停用的应用没有容器在用它们的卷,
+上传的文件和数据库会被一起删掉,只能从备份恢复。
 
 ## 还没在企业环境验证的
 

@@ -15,7 +15,7 @@ import { secretNameProblem } from "@ferry/manifest/secrets";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, type AppDetail, type AppNotifyStats, type AudienceInput, type ReleaseDetail, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
+import { api, type AppDetail, type AppNotifyStats, type AppStorageView, type AudienceInput, type ReleaseDetail, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
 import { me } from "../session";
 import AudienceEditor from "../components/AudienceEditor.vue";
 import { copyText } from "../clipboard";
@@ -25,7 +25,7 @@ import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
 import VisibilityChip from "../components/VisibilityChip.vue";
 import { useLocalPagination } from "../composables/useLocalPagination";
-import { appStatus, NOTIFY_FAILURE, relativeTime, STATE, time, VISIBILITY, VISIBILITY_HINT } from "../labels";
+import { appStatus, bytes, NOTIFY_FAILURE, relativeTime, STATE, time, VISIBILITY, VISIBILITY_HINT } from "../labels";
 
 const props = defineProps<{ name: string }>();
 const route = useRoute();
@@ -96,6 +96,9 @@ let notifySeq = 0;
 /** 应用发钉钉通知的统计;能看详情的人都能看,开关只有平台管理员能改 */
 const notifyStats = ref<AppNotifyStats>();
 const savingNotify = ref(false);
+/** 文件空间(任务 5.11);读不到时不显示用量,不影响页面其他部分 */
+const storage = ref<AppStorageView>();
+const storageFull = computed(() => (storage.value?.usedBytes ?? 0) >= (storage.value?.limitBytes ?? Infinity));
 const notifyFailures = computed(() => (notifyStats.value?.failuresWeek ?? []).reduce((n, f) => n + f.count, 0));
 
 /** 应用密钥:值只在这里输入,保存后不再显示 */
@@ -219,6 +222,12 @@ async function load(manual = false) {
   if (disposed || seq !== appSeq) return;
   clearTimeout(timer);
   if (running.value) timer = setTimeout(() => void load(), 5000);
+}
+
+async function loadStorage() {
+  const name = props.name;
+  const view = await api.get<AppStorageView>(`/api/apps/${encodeURIComponent(name)}/storage`).catch(() => undefined);
+  if (!disposed && name === props.name) storage.value = view;
 }
 
 async function loadNotify() {
@@ -538,6 +547,7 @@ watch(
     secretSeq++;
     notifySeq++;
     notifyStats.value = undefined;
+    storage.value = undefined;
     app.value = undefined;
     loading.value = true;
     rawLogs.value = "";
@@ -553,11 +563,13 @@ watch(
 
 function refresh() {
   void load(true);
+  void loadStorage();
   if (tab.value === "notify") void loadNotify();
 }
 
 /** 应用详情读到之后再读密钥、日志:下级员工的应用不读(只有负责人本人能看) */
 async function loadWithTab() {
+  void loadStorage();
   await load();
   if (tab.value === "notify") void loadNotify();
   if (!isOwner.value) return;
@@ -673,6 +685,13 @@ onBeforeUnmount(() => {
           <div class="meta-item">
             <span class="meta-label">数据库</span>
             <span class="meta-value">{{ app.database === "postgres" ? "PostgreSQL" : app.database ? "无数据库" : "—" }}</span>
+          </div>
+          <div class="meta-item">
+            <span class="meta-label">文件空间</span>
+            <span v-if="!storage" class="meta-value">—</span>
+            <span v-else class="meta-value" :class="{ full: storageFull }" :title="storage.measuredAt ? `${time(storage.measuredAt)} 统计，每小时一次` : '下次发布时开通'">
+              {{ storage.usedBytes === undefined ? "未开通" : `${bytes(storage.usedBytes)} / ${bytes(storage.limitBytes)}` }}
+            </span>
           </div>
           <div class="meta-item">
             <span class="meta-label">创建时间</span>
@@ -1031,6 +1050,7 @@ onBeforeUnmount(() => {
 .meta-item { display: flex; flex-direction: column; gap: 3px; }
 .meta-label { color: var(--color-text-muted); font-size: 11px; font-weight: 500; }
 .meta-value { color: var(--color-text-heading); font-size: 13px; font-weight: 600; }
+.meta-value.full { color: #DC2626; }
 .code-val { font-family: "SF Mono", Menlo, monospace; }
 
 /* ---- 钉钉通知 ---- */

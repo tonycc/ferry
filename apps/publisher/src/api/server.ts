@@ -6,7 +6,7 @@ import { visibilitySchema } from "@ferry/manifest";
 import { z } from "zod";
 import { AUDIT_ACTIONS } from "../audit/store";
 import { HTTP_STATUS, UserError } from "../errors";
-import type { IdentityResolver } from "../identity";
+import type { IdentityResolver, User } from "../identity";
 import { createMcpServer } from "../mcp/server";
 import { MAX_AUDIENCE_DEPARTMENTS, MAX_AUDIENCE_USERS, type ArchiveDownload, type PublisherService } from "../service";
 import type { CertificateManager } from "../setup/certificate-manager";
@@ -23,6 +23,7 @@ import type { AnalyticsService } from "../analytics/service";
 import type { UpdateChecker } from "../update/checker";
 import { type HostFilterOptions, registerHostFilter } from "./host-filter";
 import { registerSetupGate, registerSetupRoutes, type SetupRouteOptions } from "./setup-routes";
+import type { AppStorage } from "../storage/app-storage";
 import { registerAppApi } from "../gateway/app-api";
 import type { Gateway } from "../gateway/gateway";
 import type { DingTalkSync } from "../org/dingtalk-sync";
@@ -31,6 +32,9 @@ import type { Organization } from "../org/service";
 
 const prepareBody = z.object({ name: z.string() });
 const publishBody = z.object({ name: z.string().min(1), version: z.string().min(1) });
+/** limitBytes 为 null:恢复成默认上限 */
+const storageLimitBody = z.object({ limitBytes: z.number().int().positive().nullable() });
+const appSettingsBody = z.object({ filesLimitBytes: z.number().int().positive() });
 const appNotifyBody = z.object({ enabled: z.boolean() });
 const disableBody = z.object({ reason: z.string().max(500).optional() });
 const visibilityBody = z.object({
@@ -89,6 +93,8 @@ export interface ServerOptions {
   notifications?: NotificationCenter;
   /** 应用发钉钉通知(任务 3.17);不传时 /__ferry/notify 返回 503 */
   appNotifier?: AppNotifier;
+  /** 应用文件空间的上限和用量(任务 5.11);不传时没有相关接口 */
+  storage?: AppStorage;
 }
 
 export function buildServer(
@@ -248,6 +254,24 @@ export function buildServer(
     });
   }
 
+  // 应用文件空间(任务 5.11):用量和上限跟应用详情一样看得到;“应用配置”页和单个应用的上限只有平台管理员能改
+  const { storage } = options;
+  if (storage) {
+    app.get<{ Params: { name: string } }>("/api/apps/:name/storage", async (req) =>
+      storage.view((await service.viewableApp(await identity(req, "console"), req.params.name, true)).name),
+    );
+    app.post<{ Params: { name: string } }>("/api/admin/apps/:name/storage", async (req) =>
+      storage.setLimit(await identity(req, "console"), req.params.name, storageLimitBody.parse(req.body).limitBytes),
+    );
+    const settingsView = async (user: User) => ({ apps: await storage.listViews(user), filesLimitBytes: storage.defaultLimitBytes() });
+    app.get("/api/admin/app-settings", async (req) => settingsView(await identity(req, "console")));
+    app.post("/api/admin/app-settings", async (req) => {
+      const user = await identity(req, "console");
+      await storage.setDefaultLimit(user, appSettingsBody.parse(req.body).filesLimitBytes);
+      return settingsView(user);
+    });
+  }
+
   app.get<{ Params: { name: string } }>("/api/apps/:name/logs", async (req) => ({
     logs: await service.getLogs(await identity(req, "api"), req.params.name, logsQuery.parse(req.query).lines),
   }));
@@ -390,7 +414,7 @@ export function buildServer(
       },
     });
     // 应用页面里调用的接口:查这个应用能用的同事、查负责人(任务 3.16)
-    registerAppApi(app, { service, gateway, notifier: options.appNotifier });
+    registerAppApi(app, { service, gateway, notifier: options.appNotifier, storage: options.storage });
   }
 
   // ---- 给 agent 用的 MCP 入口(无状态:每个请求一个实例) ----

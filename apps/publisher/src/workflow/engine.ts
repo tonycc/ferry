@@ -1,4 +1,5 @@
 import { parseManifest } from "@ferry/manifest";
+import { APP_FILES_PATH } from "../adapters/app-files";
 import type { Adapters, Archive, CommandResult } from "../adapters/types";
 import { memoryAuditLog, type AuditLog } from "../audit/log";
 import type { Alerts } from "../alerts";
@@ -218,7 +219,7 @@ export class Engine {
       // 恢复中断的发布时迁移会重跑,但备份只做一次:那时数据库可能已经迁移了一半,再备份就不是迁移前的数据了
       if (app.platform.databaseId && !release.backupId) {
         try {
-          release.backupId = await platform.backupDatabase(app.platform.databaseId);
+          release.backupId = await platform.backupDatabase(app.platform.databaseId, app.name);
         } catch (err) {
           // 新代码已经部署了,数据库还没动:和迁移失败一样,有上一个可用版本就把它部署回去
           return this.backupFailed(app, (err as Error).message);
@@ -249,15 +250,20 @@ export class Engine {
 
   /** 控制台上配置的密钥,解密成环境变量。解密失败时抛出的错误不含密钥的值 */
   /**
-   * 应用调用 Ferry 用的环境变量(任务 3.17):发钉钉通知的地址和应用令牌。地址是应用自己的域名,
-   * 应用在自己的网络里连不到 Ferry 的内部地址,应用域名下的 /__ferry/ 由 Traefik 直接转给 Ferry。
-   * 没有 SECRETS_KEY 时不注入,应用读不到就不发通知
+   * Ferry 给应用的环境变量:
+   * - 持久目录的位置(任务 5.11);
+   * - 调用 Ferry 用的(任务 3.17、5.11):发钉钉通知和查文件空间的地址,以及应用令牌。地址是应用自己的域名,
+   *   应用在自己的网络里连不到 Ferry 的内部地址,应用域名下的 /__ferry/ 由 Traefik 直接转给 Ferry。
+   *   没有 SECRETS_KEY 时不注入,应用读不到就不发通知、不检查上限
    */
   private ferryEnv(app: AppRecord): Record<string, string> {
     const box = this.config.secretBox;
-    if (!box) return {};
+    if (!box) return { FERRY_DATA_DIR: APP_FILES_PATH };
+    const ferry = `${this.config.appsUrlScheme ?? "https"}://${app.host}/__ferry`;
     return {
-      FERRY_NOTIFY_URL: `${this.config.appsUrlScheme ?? "https"}://${app.host}/__ferry/notify`,
+      FERRY_DATA_DIR: APP_FILES_PATH,
+      FERRY_NOTIFY_URL: `${ferry}/notify`,
+      FERRY_STORAGE_URL: `${ferry}/storage`,
       FERRY_APP_TOKEN: box.appToken(app),
     };
   }

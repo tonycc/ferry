@@ -55,6 +55,15 @@ export function noticeKindName(kind: string): string {
 
 export const time = (iso?: string) => (iso ? new Date(iso).toLocaleString("zh-CN", { hour12: false }) : "—");
 
+/** 文件大小,如 4.2 GB、350 MB */
+export function bytes(n: number): string {
+  const gb = n / 1024 ** 3;
+  if (gb >= 1) return `${Number(gb.toFixed(gb >= 100 ? 0 : 1))} GB`;
+  const mb = n / 1024 ** 2;
+  if (mb >= 1) return `${Math.round(mb)} MB`;
+  return n > 0 ? "不到 1 MB" : "0 MB";
+}
+
 /** 相对时间(如“3 分钟前”“2 天前”),配合 title 属性显示完整时间 */
 export function relativeTime(iso?: string): string {
   if (!iso) return "—";
@@ -110,6 +119,7 @@ export function auditTone(action: AuditAction): TagType {
     case "app.unpublish":
     case "app.visibility":
     case "app.notify_off":
+    case "app.files_limit":
     case "confirmation.create":
     case "app.transfer":
     case "secret.set":
@@ -140,6 +150,8 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "app.enable": "恢复",
   "app.notify_off": "关闭应用发通知",
   "app.notify_on": "恢复应用发通知",
+  "app.files_limit": "调整文件空间上限",
+  "app_config.update": "应用配置",
   "app.delete": "删除应用",
   "app.transfer": "转交负责人",
   "app.download": "下载代码",
@@ -236,6 +248,10 @@ export function auditDetail(e: AuditEvent): string {
       return String(d.name ?? "");
     case "app.disable":
       return d.reason ? `原因:${String(d.reason)}` : "";
+    case "app.files_limit":
+      return `${bytes(Number(d.fromBytes))} → ${bytes(Number(d.limitBytes))}${d.reset ? "(恢复成默认上限)" : ""}`;
+    case "app_config.update":
+      return `每个应用的文件空间默认上限 ${bytes(Number(d.fromBytes))} → ${bytes(Number(d.filesLimitBytes))}`;
     case "app.transfer":
       return (
         `${String(d.fromName ?? d.from ?? "")} → ${String(d.toName ?? d.to ?? "")}` +

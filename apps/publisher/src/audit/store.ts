@@ -37,6 +37,8 @@ export const AUDIT_ACTIONS = [
   /** 管理员关闭、恢复这个应用发钉钉通知 */
   "app.notify_off",
   "app.notify_on",
+  /** 管理员给单个应用设文件空间上限(任务 5.11);detail.limitBytes、detail.fromBytes,detail.reset 表示恢复成默认值 */
+  "app.files_limit",
   /** 管理员彻底删除(发起;中途失败后重试会再记一条) */
   "app.delete",
   /**
@@ -88,6 +90,8 @@ export const AUDIT_ACTIONS = [
   "dingtalk.config",
   /** “消息通知”页改了推送到钉钉的通知类型;detail.added、detail.removed */
   "notification.config",
+  /** “应用配置”页改了每个应用的默认文件空间上限(任务 5.11);detail.filesLimitBytes、detail.fromBytes */
+  "app_config.update",
   /** 钉钉通讯录同步(任务 3.9)有改动时记一条:detail 里是各类变化的人数,以及加入、离职、恢复的人的姓名 */
   "org.sync",
   /** 设置向导第 6 步自检:detail.skipped 为 true 表示跳过了 */
