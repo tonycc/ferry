@@ -283,7 +283,7 @@ cp .env.example .env
 # （可选）启动本地 PostgreSQL（主机端口 55432），并在 .env 中启用 DATABASE_URL 与 SECRETS_KEY
 pnpm db:up
 
-# 启动发布编排服务（默认监听 http://127.0.0.1:8081，MCP 入口 POST /mcp）
+# 启动发布编排服务（默认监听 http://127.0.0.1:18081，MCP 入口 POST /mcp）
 pnpm dev
 ```
 
@@ -307,7 +307,7 @@ pnpm test:dokploy   # 本机 Dokploy 真实构建集成测试（约 3 分钟，�
 **对接本机 Dokploy 完整发布一次**：使用 [infra/dokploy/setup-local.sh](infra/dokploy/setup-local.sh) 安装本机 Dokploy 后，在 `.env` 中配置 `DOKPLOY_URL`、`DOKPLOY_API_KEY`、`DATABASE_URL` 并取消 `FERRY_PLATFORM=dokploy`、`APPS_DOMAIN=apps.localhost`、`APPS_URL_SCHEME=http` 的注释，启动 `pnpm dev` 后运行模拟脚本：
 
 ```bash
-FERRY_TOKEN=fry_你的个人令牌 python3 -I scripts/mcp-publish.py http://127.0.0.1:8081 packages/templates/node-postgres ledger-demo /tmp
+FERRY_TOKEN=fry_你的个人令牌 python3 -I scripts/mcp-publish.py http://127.0.0.1:18081 packages/templates/node-postgres ledger-demo /tmp
 ```
 
 发布成功后即可访问 `http://ledger-demo.apps.localhost`。完整本地试用步骤见[本地试用指南](docs/local-trial.md)。
