@@ -132,6 +132,8 @@ mv <文件>.tmp <文件>
 - **崩溃的容器能看到**。`docker.getServiceContainersByAppName` 也会列出已退出的任务(`currentState` 为 `Failed 3 seconds ago`,
   `error` 为 `task: non-zero exit (1)`)。Swarm 大约每 20 秒重启一次,所以新任务退出两次就可以判定为启动即崩溃,
   不必等到启动超时(原来要等 3 分钟)。
+- **这个接口出错时也返回空列表**(实测源码和行为)。它执行 `docker service ps`,命令出错或服务被缩到 0 个都返回 `[]`,分不出是停了还是没查到。
+  线上应用监控(任务 5.1)看整轮:一个容器都没列出来时当作查询出错。`error` 在正常退出(`Complete`)的任务上可能是 `Error:`,没有内容。
 - **崩溃时线上版本也没了**。Dokploy 的服务更新配置是 `start-first` 加 `FailureAction: rollback`,
   但每个版本的镜像标签都是 `<appName>:latest`,Swarm 回滚回去的还是新的坏镜像:旧容器被停掉,服务上只剩反复崩溃的新容器。
   所以 Ferry 在新版本启动即崩溃时,要自己用保存的上一个代码包重新部署(和健康检查失败时一样)。构建失败时线上版本不受影响。

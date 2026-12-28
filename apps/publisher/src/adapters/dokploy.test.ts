@@ -273,6 +273,29 @@ describe("DokployPlatform", () => {
     expect(parseEnv(saved)).toEqual({ DATABASE_URL: "postgres://u:p@db:5432/app?ssl=a=b", PORT: "8080", NEW: "1" });
   });
 
+  it("runtimeStatus:看实际状态,列出退出的容器和退出原因;服务名只查一次;数据库停了时列表是空的", async () => {
+    const { platform, called } = fakeDokploy({
+      "application.one": APP_ONE,
+      "postgres.one": () => ({ postgresId: "p1", appName: "ledger-db-x" }),
+      "docker.getServiceContainersByAppName": (input) =>
+        input.appName === "ledger-db-x"
+          ? []
+          : [
+              { containerId: "t3", state: "running", currentState: "Starting 1 second ago" },
+              { containerId: "t2", state: "shutdown", currentState: "Failed 3 seconds ago", error: "task: non-zero exit (137)" },
+              { containerId: "t1", state: "shutdown", currentState: "Shutdown 2 days ago" },
+            ],
+    });
+    const expected = {
+      app: { listed: true, running: false, exits: [{ id: "t2", error: "task: non-zero exit (137)" }] },
+      database: { listed: false, running: false, exits: [] },
+    };
+    expect(await platform.runtimeStatus({ appId: "a1", databaseId: "p1" })).toEqual(expected);
+    expect(await platform.runtimeStatus({ appId: "a1", databaseId: "p1" })).toEqual(expected);
+    expect(called("application.one")).toHaveLength(1);
+    expect(called("postgres.one")).toHaveLength(1);
+  });
+
   it("deploy:先等之前的部署结束,再只跟踪这次新出现的部署记录", async () => {
     let listCalls = 0;
     let uploaded = false;

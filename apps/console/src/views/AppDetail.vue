@@ -593,6 +593,13 @@ onBeforeUnmount(() => {
 :title="isOwner ? '应用已下线，数据保留。让 Agent 用同一个应用名重新发布即可恢复。' : `应用已下线，数据保留。负责人 ${app.ownerName} 重新发布即可恢复。`"
         description="长期不用的已下线应用，平台管理员可能会彻底删除，删除后数据无法恢复。"
       />
+      <el-alert
+        v-else-if="app.outage"
+        type="error"
+        :closable="false"
+        show-icon
+        :title="`从 ${time(app.outage.since)} 起无法访问：${app.outage.reason}`"
+      />
 
       <!-- 顶部 Hero 概览卡(遵守 AGENTS.md:页面内不使用 h1 标题) -->
       <div class="content-panel hero-panel">

@@ -11,7 +11,9 @@ import type {
   Finding,
   HealthChecker,
   Notifier,
+  RuntimeStatus,
   Scanner,
+  ServiceRuntime,
 } from "./types";
 
 /**
@@ -167,6 +169,14 @@ export class FakePlatform implements DeployPlatform {
 
   async getLogs(): Promise<string> {
     return "(fake) 应用日志";
+  }
+
+  /** 应用 ID 或数据库 ID → 容器现状;没设过的按正在运行返回 */
+  readonly runtime = new Map<string, ServiceRuntime>();
+
+  async runtimeStatus(input: { appId: string; databaseId?: string }): Promise<RuntimeStatus> {
+    const of = (id: string) => this.runtime.get(id) ?? { listed: true, running: true, exits: [] };
+    return { app: of(input.appId), ...(input.databaseId ? { database: of(input.databaseId) } : {}) };
   }
 
   async stopApp(appId: string): Promise<void> {

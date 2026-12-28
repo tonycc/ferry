@@ -8,7 +8,7 @@ import { type Component, computed, markRaw } from "vue";
  */
 export type StatKey = "live" | "pending" | "offline" | "disabled";
 
-const props = defineProps<{ counts: Record<StatKey, number>; selected?: StatKey }>();
+const props = defineProps<{ counts: Record<StatKey, number>; selected?: StatKey; /** 在线应用里现在打不开的个数 */ down?: number }>();
 const emit = defineEmits<{ select: [key: StatKey | undefined] }>();
 
 const CARDS: { key: StatKey; label: string; desc: string; icon: Component }[] = [
@@ -17,6 +17,11 @@ const CARDS: { key: StatKey; label: string; desc: string; icon: Component }[] = 
   { key: "offline", label: "已下线", desc: "数据已保留", icon: markRaw(Moon) },
   { key: "disabled", label: "已停用", desc: "管理员管控", icon: markRaw(CircleClose) },
 ];
+
+function descOf(card: { key: StatKey; desc: string }): string {
+  if (props.selected === card.key) return "已筛选 · 点击取消";
+  return card.key === "live" && props.down ? `${props.down} 个无法访问` : card.desc;
+}
 
 const total = computed(() => props.counts.live + props.counts.pending + props.counts.offline + props.counts.disabled);
 function percent(key: StatKey): number {
@@ -44,7 +49,7 @@ function percent(key: StatKey): number {
         </span>
         <span class="num-row">
           <span class="num">{{ counts[card.key] }}</span>
-          <span class="desc">{{ selected === card.key ? "已筛选 · 点击取消" : card.desc }}</span>
+          <span class="desc" :class="{ down: card.key === 'live' && !!down && selected !== 'live' }">{{ descOf(card) }}</span>
         </span>
       </span>
       <span class="bar"><span class="bar-fill" :style="{ width: `${percent(card.key)}%` }" /></span>
@@ -146,6 +151,7 @@ function percent(key: StatKey): number {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.desc.down { color: #DC2626; }
 .bar {
   position: absolute;
   right: 0;

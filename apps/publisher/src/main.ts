@@ -11,13 +11,16 @@ import { AuditLog } from "./audit/log";
 import { AccessLog } from "./access/log";
 import { DailyBackup } from "./backup/daily";
 import { Alerts } from "./alerts";
+import { AppMonitor } from "./monitor/app-monitor";
+import { MemoryOutageStore, type OutageStore } from "./monitor/store";
+import { PostgresOutageStore } from "./db/postgres-outage-store";
 import { MemoryAuditStore, type AuditStore } from "./audit/store";
 import { PostgresAuditStore } from "./db/postgres-audit-store";
 import { Gateway, HEALTH_HEADER, healthToken } from "./gateway/gateway";
 import { setupGateway } from "./gateway/setup";
 import { MemoryDirectory } from "./adapters/directory";
 import { createFakeAdapters } from "./adapters/fake";
-import type { Adapters } from "./adapters/types";
+import type { Adapters, HealthChecker } from "./adapters/types";
 import { buildServer } from "./api/server";
 import { AnalyticsService } from "./analytics/service";
 import { TemplateLibrary } from "./templates";
@@ -82,6 +85,7 @@ let auditStore: AuditStore = new MemoryAuditStore();
 let setupStore: SetupStore = new MemorySetupStore();
 let dingtalkStore: DingTalkSettingsStore = new MemoryDingTalkSettingsStore();
 let notificationStore: NotificationStore = new MemoryNotificationStore();
+let outageStore: OutageStore = new MemoryOutageStore();
 if (config.DATABASE_URL) {
   // 启动时自动执行尚未执行的数据库迁移
   const database = await openDatabase(config.DATABASE_URL);
@@ -92,6 +96,7 @@ if (config.DATABASE_URL) {
   setupStore = new PostgresSetupStore(database.db);
   dingtalkStore = new PostgresDingTalkSettingsStore(database.db);
   notificationStore = new PostgresNotificationStore(database.db);
+  outageStore = new PostgresOutageStore(database.db);
 } else {
   notices.warn("未设置 DATABASE_URL:内存存储,重启后数据丢失", "未设置 DATABASE_URL,使用内存存储:服务重启后应用和发布记录都会丢失");
   store = new MemoryStore();
@@ -135,6 +140,8 @@ const adapters: Adapters = {
   directory,
   notifier: notifications,
 };
+// 线上应用监控(任务 5.1)用的健康检查:只请求一次;接了 Dokploy 时换成真实的
+let singleCheck: HealthChecker = adapters.health;
 let scannerStatus = "关闭(SECRET_SCAN=off)";
 if (config.SECRET_SCAN === "gitleaks") {
   // 找不到 gitleaks 时直接退出,而不是带着不扫描的发布流程跑起来
@@ -161,13 +168,14 @@ if (config.FERRY_PLATFORM === "dokploy") {
       databaseLimits: limits(config.DB_CPU_LIMIT, config.DB_MEMORY_LIMIT_MB),
     },
   );
-  adapters.health = new HttpHealthChecker({
+  const healthOptions = {
     gateway: config.HEALTHCHECK_GATEWAY,
     tlsPort: config.HEALTHCHECK_TLS_PORT,
-    timeoutMs: config.HEALTHCHECK_TIMEOUT_SECONDS * 1000,
     // 登录网关的健康检查口令,和网关用同一个密钥按域名计算
-    extraHeaders: (host) => ({ [HEALTH_HEADER]: healthToken(gatewaySecret, host) }),
-  });
+    extraHeaders: (host: string) => ({ [HEALTH_HEADER]: healthToken(gatewaySecret, host) }),
+  };
+  adapters.health = new HttpHealthChecker({ ...healthOptions, timeoutMs: config.HEALTHCHECK_TIMEOUT_SECONDS * 1000 });
+  singleCheck = new HttpHealthChecker({ ...healthOptions, timeoutMs: 0, requestTimeoutMs: 10_000 });
 }
 
 // 应用密钥的加密密钥。用数据库时必须固定,否则重启后已保存的密钥都解不开:
@@ -212,7 +220,21 @@ const engine = new Engine(store, adapters, {
   alerts,
   consoleUrl: consoleUrlOf(ferryUrl),
 });
-const service = new PublisherService(store, engine, adapters, {
+const monitor = new AppMonitor({
+  store,
+  outages: outageStore,
+  platform: adapters.platform,
+  health: singleCheck,
+  healthPath: (name) => service.healthcheckPath(name),
+  // 随便一个不存在的域名,Traefik 正常时返回 404
+  gatewayUp: async () => (await probeGateway(new URL(config.HEALTHCHECK_GATEWAY), "ferry-monitor.invalid", "/")).status !== 0,
+  notifier: notifications,
+  alerts,
+  directory,
+  escalateMs: config.APP_DOWN_ALERT_MINUTES * 60_000,
+});
+await monitor.init();
+const service: PublisherService = new PublisherService(store, engine, adapters, {
   appsDomain: instance.appsDomain,
   appsUrlScheme: instance.appsUrlScheme,
   maxAppsPerUser: config.MAX_APPS_PER_USER,
@@ -225,6 +247,7 @@ const service = new PublisherService(store, engine, adapters, {
   audit,
   access,
   alerts,
+  outageOf: (name) => monitor.outageOf(name),
 });
 
 const publicUrl = new URL(ferryUrl);
@@ -479,6 +502,15 @@ if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "do
         return alerts.jobStatus("把网关接入应用网络", `${err.message}(应用可能都无法访问)`);
       });
   }, 60_000).unref();
+}
+
+// 线上应用监控(任务 5.1):每分钟检查一遍。启动后等两分钟:服务器刚重启时应用也还在启动
+if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "dokploy") {
+  const check = () => void monitor.tick().catch((err: Error) => server.log.error(`检查线上应用失败: ${err.message}`));
+  setTimeout(() => {
+    check();
+    setInterval(check, 60_000).unref();
+  }, 120_000).unref();
 }
 
 // 证书到期提醒:启动一分钟后查一次,之后每天一次(不到 30 天提醒一次,不到 7 天每天都提醒)
