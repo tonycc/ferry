@@ -16,6 +16,7 @@ export const APP_NOTIFY_MAX_RECIPIENTS = 100;
 /** 正文最长字节数:钉钉文本消息最长 2048 字节,留出【应用名】和链接的余量 */
 export const APP_NOTIFY_MAX_TEXT_BYTES = 1500;
 const WINDOW_MS = 24 * 3600_000;
+const STATS_DAYS = 7;
 
 export interface AppNotifyInput {
   to: string[];
@@ -26,6 +27,20 @@ export interface AppNotifyInput {
 export interface AppNotifyResult {
   sent: string[];
   skipped: { id: string; reason: "unavailable" | "no_dingtalk" }[];
+}
+
+/** 应用详情里的发送统计 */
+export interface AppNotifyStats {
+  /** 这个应用能不能发:平台管理员可以整体关掉(platformEnabled),也可以只关这一个应用(enabled) */
+  enabled: boolean;
+  platformEnabled: boolean;
+  /** 最近 24 小时发出的人次和上限 */
+  sentToday: number;
+  dailyLimit: number;
+  /** 最近 7 天发出的人次 */
+  sentWeek: number;
+  /** 最近 7 天整次没发出去的次数,按原因从多到少;reason 是返回给应用的 error */
+  failuresWeek: { reason: string; count: number }[];
 }
 
 /** 整次失败:带 HTTP 状态码和给应用看的 error */
@@ -106,9 +121,41 @@ export class AppNotifier {
     return { to: to as string[], text: text.trim(), ...(link ? { link } : {}) };
   }
 
-  async send(app: AppRecord, input: AppNotifyInput): Promise<AppNotifyResult> {
+  /** 处理应用的一次调用(令牌已经核对过);整次没发出去的按原因计数 */
+  async handle(app: AppRecord, body: unknown): Promise<AppNotifyResult> {
+    try {
+      const input = AppNotifier.parse(body);
+      if (typeof input === "string") throw new AppNotifyError(400, "invalid_input", input);
+      return await this.send(app, input);
+    } catch (err) {
+      if (err instanceof AppNotifyError) {
+        // 计数写不进去不影响返回给应用的结果
+        await this.options.store
+          .addAppNotifyFailure(this.now(), app.name, err.code)
+          .catch((e: Error) => console.error(`记录应用 ${app.name} 发通知失败次数时出错: ${e.message}`));
+      }
+      throw err;
+    }
+  }
+
+  async stats(app: AppRecord): Promise<AppNotifyStats> {
+    const { store } = this.options;
+    const settings = this.options.settings();
+    const now = this.now().getTime();
+    // 应用彻底删除后可以同名重建:不把以前那个应用的算进来
+    const weekStart = new Date(Math.max(now - STATS_DAYS * WINDOW_MS, app.createdAt.getTime()));
+    const [sentToday, sentWeek, failuresWeek] = await Promise.all([
+      store.appNotifySent(app.name, new Date(now - WINDOW_MS)),
+      store.appNotifySent(app.name, weekStart),
+      store.appNotifyFailures(app.name, weekStart),
+    ]);
+    return { enabled: !app.notifyOff, platformEnabled: settings.enabled, sentToday, dailyLimit: settings.dailyLimit, sentWeek, failuresWeek };
+  }
+
+  private async send(app: AppRecord, input: AppNotifyInput): Promise<AppNotifyResult> {
     const settings = this.options.settings();
     if (!settings.enabled) throw new AppNotifyError(403, "app_notify_off", "平台管理员关闭了应用发钉钉通知");
+    if (app.notifyOff) throw new AppNotifyError(403, "app_notify_off", "平台管理员关闭了这个应用发钉钉通知");
     const base = this.options.appUrl(app);
     const link = input.link ?? `${base}/`;
     if (!sameOrigin(link, base)) throw new AppNotifyError(400, "invalid_input", `link 只能是这个应用自己的页面(${base}/ 下)`);

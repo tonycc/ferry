@@ -20,6 +20,7 @@ export const NOTICE_KIND_GROUPS: { label: string; kinds: [Kind, string][] }[] = 
       ["app.unpublished", "应用下线"],
       ["app.disabled", "被管理员停用"],
       ["app.enabled", "停用后恢复"],
+      ["app.notify", "应用发钉钉通知被关闭或恢复"],
       ["app.deleted", "被管理员删除"],
       ["app.visibility", "可见范围被上级或管理员修改"],
       ["app.transfer_in", "应用转给自己"],

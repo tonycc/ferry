@@ -1,6 +1,6 @@
 import { and, desc, eq, gte, isNull, lt, or, sql, type SQL } from "drizzle-orm";
 import type { PostgresJsDatabase } from "drizzle-orm/postgres-js";
-import type { AppNotifyLogEntry, AlertNotice, Notice, NoticeKind, NotificationQuery, NotificationRecord, NotificationSettingsRecord, NotificationStore } from "../notify/store";
+import { hourOf, type AppNotifyLogEntry, type AlertNotice, type Notice, type NoticeKind, type NotificationQuery, type NotificationRecord, type NotificationSettingsRecord, type NotificationStore } from "../notify/store";
 import * as schema from "./schema";
 
 const t = schema.notifications;
@@ -147,9 +147,29 @@ export class PostgresNotificationStore implements NotificationStore {
     return row?.n ?? 0;
   }
 
+  async addAppNotifyFailure(at: Date, appName: string, reason: string) {
+    const f = schema.appNotifyFailures;
+    await this.db
+      .insert(f)
+      .values({ appName, hour: hourOf(at), reason, count: 1 })
+      .onConflictDoUpdate({ target: [f.appName, f.hour, f.reason], set: { count: sql`${f.count} + 1` } });
+  }
+
+  async appNotifyFailures(appName: string, since: Date) {
+    const f = schema.appNotifyFailures;
+    const total = sql<number>`sum(${f.count})::int`;
+    return this.db
+      .select({ reason: f.reason, count: total })
+      .from(f)
+      .where(and(eq(f.appName, appName), gte(f.hour, hourOf(since))))
+      .groupBy(f.reason)
+      .orderBy(desc(total), f.reason);
+  }
+
   async prune(before: Date) {
     // 应用发通知的记录到期就删(不算进返回的条数)
     await this.db.delete(schema.appNotifyLog).where(lt(schema.appNotifyLog.at, before));
+    await this.db.delete(schema.appNotifyFailures).where(lt(schema.appNotifyFailures.hour, before));
     const rows = await this.db
       .delete(t)
       .where(or(and(isNull(t.recipientId), lt(t.resolvedAt, before)), lt(t.readAt, before)))

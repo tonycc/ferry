@@ -118,7 +118,7 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       const { notifications, audit } = center();
       await notifications.init();
       expect(notifications.pushKinds()).toEqual([
-        "app.visibility", "app.disabled", "app.enabled", "app.deleted", "app.transfer_in", "app.transfer_out", "alert", "alert.company",
+        "app.visibility", "app.disabled", "app.enabled", "app.notify", "app.deleted", "app.transfer_in", "app.transfer_out", "alert", "alert.company",
       ]);
       await expect(notifications.setPushKinds(alice, ["alert"])).rejects.toMatchObject({ code: "forbidden" });
       await expect(notifications.setPushKinds(admin, ["alert", "nope"])).rejects.toThrow("nope");
@@ -126,7 +126,7 @@ describe.each(storeCases("ferry_test_notify"))("存储:$name", (c) => {
       expect(notifications.pushKinds()).toEqual(["release.failed", "alert"]);
       const [event] = await audit.list({ limit: 10, action: "notification.config" });
       expect(event).toMatchObject({ actorId: admin.id, detail: { added: ["release.failed"] } });
-      expect((event!.detail.removed as string[]).length).toBe(7);
+      expect((event!.detail.removed as string[]).length).toBe(8);
 
       const restarted = center().notifications;
       await restarted.init();

@@ -15,7 +15,7 @@ import { secretNameProblem } from "@ferry/manifest/secrets";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import { api, type AppDetail, type AudienceInput, type ReleaseDetail, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
+import { api, type AppDetail, type AppNotifyStats, type AudienceInput, type ReleaseDetail, type ReleaseState, type ReleaseSummary, type ReleaseView, type SecretView, type Visibility } from "../api";
 import { me } from "../session";
 import AudienceEditor from "../components/AudienceEditor.vue";
 import { copyText } from "../clipboard";
@@ -25,7 +25,7 @@ import StatusTag from "../components/StatusTag.vue";
 import TableFooter from "../components/TableFooter.vue";
 import VisibilityChip from "../components/VisibilityChip.vue";
 import { useLocalPagination } from "../composables/useLocalPagination";
-import { appStatus, relativeTime, STATE, time, VISIBILITY, VISIBILITY_HINT } from "../labels";
+import { appStatus, NOTIFY_FAILURE, relativeTime, STATE, time, VISIBILITY, VISIBILITY_HINT } from "../labels";
 
 const props = defineProps<{ name: string }>();
 const route = useRoute();
@@ -75,7 +75,7 @@ function resetVisibility() {
   visibility.value = app.value.visibility;
   audience.value = savedAudience(app.value);
 }
-const tab = ref<"releases" | "logs" | "secrets">(route.hash === "#secrets" ? "secrets" : "releases");
+const tab = ref<"releases" | "notify" | "logs" | "secrets">(route.hash === "#secrets" ? "secrets" : "releases");
 const releaseLogs = ref<Record<string, string>>({});
 /** 真实日志正文(不含空提示或报错占位,防止复制/下载导出占位文字) */
 const rawLogs = ref("");
@@ -91,6 +91,12 @@ let disposed = false;
 let appSeq = 0;
 let logSeq = 0;
 let secretSeq = 0;
+let notifySeq = 0;
+
+/** 应用发钉钉通知的统计;能看详情的人都能看,开关只有平台管理员能改 */
+const notifyStats = ref<AppNotifyStats>();
+const savingNotify = ref(false);
+const notifyFailures = computed(() => (notifyStats.value?.failuresWeek ?? []).reduce((n, f) => n + f.count, 0));
 
 /** 应用密钥:值只在这里输入,保存后不再显示 */
 const secrets = ref<SecretView[]>([]);
@@ -200,7 +206,7 @@ async function load(manual = false) {
       visibility.value = detail.visibility;
       audience.value = savedAudience(detail);
     }
-    if (!detail.isOwner && tab.value !== "releases") tab.value = "releases";
+    if (!detail.isOwner && tab.value !== "releases" && tab.value !== "notify") tab.value = "releases";
   } catch (err) {
     if (disposed || seq !== appSeq) return;
     ElMessage.error((err as Error).message);
@@ -213,6 +219,43 @@ async function load(manual = false) {
   if (disposed || seq !== appSeq) return;
   clearTimeout(timer);
   if (running.value) timer = setTimeout(() => void load(), 5000);
+}
+
+async function loadNotify() {
+  const seq = ++notifySeq;
+  try {
+    const stats = await api.get<AppNotifyStats>(`/api/apps/${encodeURIComponent(props.name)}/notify`);
+    if (!disposed && seq === notifySeq) notifyStats.value = stats;
+  } catch (err) {
+    if (!disposed && seq === notifySeq) ElMessage.error((err as Error).message);
+  }
+}
+
+async function toggleNotify(enabled: boolean) {
+  if (savingNotify.value) return;
+  if (!enabled) {
+    try {
+      await ElMessageBox.confirm("关闭后这个应用发不出钉钉通知，应用照常运行。立即生效，并通知负责人。", "关闭钉钉通知", {
+        confirmButtonText: "关闭",
+        cancelButtonText: "取消",
+        type: "warning",
+      });
+    } catch {
+      return;
+    }
+  }
+  const seq = ++notifySeq;
+  savingNotify.value = true;
+  try {
+    const stats = await api.post<AppNotifyStats>(`/api/admin/apps/${encodeURIComponent(props.name)}/notify`, { enabled });
+    if (disposed || seq !== notifySeq) return;
+    notifyStats.value = stats;
+    ElMessage.success(enabled ? "已恢复" : "已关闭");
+  } catch (err) {
+    ElMessage.error((err as Error).message);
+  } finally {
+    savingNotify.value = false;
+  }
 }
 
 async function loadSecrets() {
@@ -463,6 +506,7 @@ function duration(r: ReleaseSummary): string {
 }
 
 watch(tab, (t) => {
+  if (t === "notify") void loadNotify();
   if (!isOwner.value) return;
   if (t === "logs" && !rawLogs.value && !logError.value) void loadLogs(true);
   if (t === "secrets") void loadSecrets();
@@ -492,6 +536,8 @@ watch(
     appSeq++;
     logSeq++;
     secretSeq++;
+    notifySeq++;
+    notifyStats.value = undefined;
     app.value = undefined;
     loading.value = true;
     rawLogs.value = "";
@@ -505,9 +551,15 @@ watch(
   },
 );
 
+function refresh() {
+  void load(true);
+  if (tab.value === "notify") void loadNotify();
+}
+
 /** 应用详情读到之后再读密钥、日志:下级员工的应用不读(只有负责人本人能看) */
 async function loadWithTab() {
   await load();
+  if (tab.value === "notify") void loadNotify();
   if (!isOwner.value) return;
   if (tab.value === "secrets") void loadSecrets();
   if (tab.value === "logs") void loadLogs(true);
@@ -574,7 +626,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="actions">
-            <el-button :icon="Refresh" :loading="refreshing" @click="load(true)">刷新</el-button>
+            <el-button :icon="Refresh" :loading="refreshing" @click="refresh">刷新</el-button>
             <!-- 管理员能看详情不代表能打开应用(网关按可见范围放行),所以管理员这里不显示 -->
             <el-button v-if="reachable && app.viewerRole !== 'admin'" tag="a" :href="app.url" target="_blank" rel="noopener" type="primary">
               打开应用 <el-icon class="el-icon--right"><TopRight /></el-icon>
@@ -774,6 +826,43 @@ onBeforeUnmount(() => {
             <TableFooter v-model:current-page="releasePage" v-model:page-size="releasePageSize" :total="releaseTotal" unit="次发布" :page-sizes="[10, 20, 50]" />
           </el-tab-pane>
 
+          <el-tab-pane label="钉钉通知" name="notify">
+            <template v-if="notifyStats">
+              <div class="notify-strip">
+                <div class="meta-item">
+                  <span class="meta-label">近 24 小时发出</span>
+                  <span class="notify-value">{{ notifyStats.sentToday }}<small> / {{ notifyStats.dailyLimit }} 人次</small></span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-label">近 7 天发出</span>
+                  <span class="notify-value">{{ notifyStats.sentWeek }}<small> 人次</small></span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-label">近 7 天未发出</span>
+                  <span class="notify-value" :class="{ failed: notifyFailures > 0 }">{{ notifyFailures }}<small> 次</small></span>
+                </div>
+                <div class="meta-item">
+                  <span class="meta-label">允许发送</span>
+                  <StatusTag v-if="!notifyStats.platformEnabled" type="info">平台已关闭</StatusTag>
+                  <el-switch
+                    v-else-if="me?.isAdmin"
+                    :model-value="notifyStats.enabled"
+                    :loading="savingNotify"
+                    aria-label="允许这个应用发钉钉通知"
+                    @update:model-value="(on: string | number | boolean) => toggleNotify(!!on)"
+                  />
+                  <StatusTag v-else :type="notifyStats.enabled ? 'success' : 'danger'">{{ notifyStats.enabled ? "允许" : "已被管理员关闭" }}</StatusTag>
+                </div>
+              </div>
+              <el-table v-if="notifyStats.failuresWeek.length" :data="notifyStats.failuresWeek" class="data-table" row-key="reason">
+                <el-table-column label="未发出原因" min-width="160">
+                  <template #default="{ row }">{{ NOTIFY_FAILURE[row.reason] ?? row.reason }}</template>
+                </el-table-column>
+                <el-table-column prop="count" label="次数" width="88" align="right" />
+              </el-table>
+            </template>
+          </el-tab-pane>
+
           <el-tab-pane v-if="isOwner" :label="secrets.length ? `应用密钥 (${secrets.length})` : '应用密钥'" name="secrets">
             <div class="secret-banner">
               <div class="secret-banner-icon"><el-icon><Lock /></el-icon></div>
@@ -936,6 +1025,24 @@ onBeforeUnmount(() => {
 .meta-label { color: var(--color-text-muted); font-size: 11px; font-weight: 500; }
 .meta-value { color: var(--color-text-heading); font-size: 13px; font-weight: 600; }
 .code-val { font-family: "SF Mono", Menlo, monospace; }
+
+/* ---- 钉钉通知 ---- */
+.notify-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 14px 16px;
+  border: 1px solid #EEF2F6;
+  border-radius: 12px;
+  background: var(--color-bg-page);
+}
+@media (max-width: 900px) { .notify-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.notify-strip .meta-item { align-items: flex-start; }
+.notify-strip :deep(.status-tag) { margin-top: 4px; }
+.notify-value { color: var(--color-text-heading); font-size: 22px; font-weight: 700; line-height: 32px; font-variant-numeric: tabular-nums; }
+.notify-value small { color: var(--color-text-muted); font-size: 12px; font-weight: 500; }
+.notify-value.failed { color: #DC2626; }
 
 /* ---- 可视化发布流水线 ---- */
 .pipeline-card {

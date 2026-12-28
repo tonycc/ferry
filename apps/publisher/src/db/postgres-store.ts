@@ -285,6 +285,16 @@ export class PostgresStore implements Store {
     this.emit({ kind: "app", appName: name, host: updated[0]!.host });
   }
 
+  async setAppNotifyOff(name: string, off: boolean) {
+    const updated = await this.db
+      .update(schema.apps)
+      .set({ notifyOff: off })
+      .where(eq(schema.apps.name, name))
+      .returning({ host: schema.apps.host });
+    if (updated.length === 0) throw new Error(`应用 ${name} 不存在`);
+    this.emit({ kind: "app", appName: name, host: updated[0]!.host });
+  }
+
   async getRelease(id: string) {
     const [row] = await this.db.select().from(schema.releases).where(eq(schema.releases.id, id));
     return row && toRelease(row);
@@ -733,6 +743,7 @@ function toApp(row: AppRow): AppRecord {
     platform: row.platform as AppRecord["platform"],
     liveVersion: row.liveVersion ?? undefined,
     disabled: disabled ? { ...disabled, at: new Date(disabled.at) } : undefined,
+    notifyOff: row.notifyOff || undefined,
     unpublishedAt: row.unpublishedAt ?? undefined,
     createdAt: row.createdAt,
   };

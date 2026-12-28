@@ -42,6 +42,8 @@ export interface AppRecord {
   liveVersion?: string;
   /** 有值表示已被管理员停用:服务已停止,不能访问,也不能发布 */
   disabled?: { by: string; at: Date; reason?: string };
+  /** 为 true 表示平台管理员关掉了这个应用发钉钉通知(任务 3.17);应用照常运行 */
+  notifyOff?: boolean;
   /**
    * 有值表示负责人已下线:部署平台上的应用已删除,数据库已停止但数据保留。
    * 应用名仍归负责人所有,重新发布即恢复(连同原来的数据)
@@ -154,6 +156,8 @@ export interface Store extends AccessStore {
   ): Promise<boolean>;
   /** 设置或清除停用状态 */
   setAppDisabled(name: string, disabled: AppRecord["disabled"]): Promise<void>;
+  /** 关闭或恢复这个应用发钉钉通知 */
+  setAppNotifyOff(name: string, off: boolean): Promise<void>;
   /**
    * 原子地检查没有进行中的发布单并将应用标记为已下线,防止下线与发布并发交叉。
    * 传了 expected 时应用和它不一样就不标记(stale)
@@ -354,6 +358,7 @@ export class MemoryStore implements Store {
         audience: current.audience,
         visibilityPinned: current.visibilityPinned || app.visibilityPinned ? true : undefined,
         disabled: current.disabled,
+        notifyOff: current.notifyOff,
       };
       this.apps.set(app.name, next);
       return current.host;
@@ -514,6 +519,16 @@ export class MemoryStore implements Store {
       const current = this.apps.get(name);
       if (!current) throw new Error(`应用 ${name} 不存在`);
       current.disabled = copy(disabled);
+      return current.host;
+    });
+    this.emit({ kind: "app", appName: name, host });
+  }
+
+  async setAppNotifyOff(name: string, off: boolean) {
+    const host = await this.withLock(`app:${name}`, async () => {
+      const current = this.apps.get(name);
+      if (!current) throw new Error(`应用 ${name} 不存在`);
+      current.notifyOff = off || undefined;
       return current.host;
     });
     this.emit({ kind: "app", appName: name, host });

@@ -71,6 +71,15 @@ export function relativeTime(iso?: string): string {
   return new Date(iso).toLocaleDateString("zh-CN");
 }
 
+/** 应用发钉钉通知整次没发出去的原因(返回给应用的 error) */
+export const NOTIFY_FAILURE: Record<string, string> = {
+  daily_limit: "超过 24 小时上限",
+  app_notify_off: "通知已关闭",
+  dingtalk_unavailable: "平台还没接通钉钉",
+  dingtalk_error: "钉钉返回错误",
+  invalid_input: "应用传的参数不对",
+};
+
 /** 审计操作对应的语义色,让管理员一眼分辨高危/配置/发布类事件 */
 export function auditTone(action: AuditAction): TagType {
   switch (action) {
@@ -84,6 +93,7 @@ export function auditTone(action: AuditAction): TagType {
       return "danger";
     case "app.create":
     case "app.enable":
+    case "app.notify_on":
     case "user.create":
     case "user.reactivate":
     case "department.create":
@@ -98,6 +108,7 @@ export function auditTone(action: AuditAction): TagType {
     case "app.rollback":
     case "app.unpublish":
     case "app.visibility":
+    case "app.notify_off":
     case "confirmation.create":
     case "app.transfer":
     case "secret.set":
@@ -126,6 +137,8 @@ export const AUDIT_ACTION: Record<AuditAction, string> = {
   "secret.delete": "删除密钥",
   "app.disable": "停用",
   "app.enable": "恢复",
+  "app.notify_off": "关闭应用发通知",
+  "app.notify_on": "恢复应用发通知",
   "app.delete": "删除应用",
   "app.transfer": "转交负责人",
   "app.download": "下载代码",
@@ -258,6 +271,14 @@ export function auditDetail(e: AuditEvent): string {
       );
     case "notification.config": {
       const names = (list: unknown) => (Array.isArray(list) ? list.map((k) => noticeKindName(String(k))).join("、") : "");
+      const app = d.appNotify as { enabled: boolean; dailyLimit: number } | undefined;
+      const before = d.before as { enabled: boolean; dailyLimit: number } | undefined;
+      if (app) {
+        return [
+          app.enabled !== before?.enabled && `${app.enabled ? "允许" : "关闭"}所有应用发钉钉通知`,
+          app.dailyLimit !== before?.dailyLimit && `每个应用 24 小时上限 ${before?.dailyLimit ?? "—"} → ${app.dailyLimit} 人次`,
+        ].filter(Boolean).join(";");
+      }
       return [names(d.added) && `开启钉钉推送:${names(d.added)}`, names(d.removed) && `关闭钉钉推送:${names(d.removed)}`].filter(Boolean).join(";");
     }
     case "dingtalk.config": {
