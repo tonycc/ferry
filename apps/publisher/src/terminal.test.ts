@@ -93,9 +93,9 @@ describe("describeErrorBody", () => {
 describe("formatStartupSummary", () => {
   const base: StartupSummary = {
     state: "initialized",
-    listen: "127.0.0.1:8081",
-    ferryUrl: "http://127.0.0.1:8081",
-    agentUrl: "http://127.0.0.1:8081",
+    listen: "127.0.0.1:18081",
+    ferryUrl: "http://127.0.0.1:18081",
+    agentUrl: "http://127.0.0.1:18081",
     localOnlyUpload: true,
     appsUrl: "http://<应用名>.apps.localhost",
     storage: "PostgreSQL 127.0.0.1:55432/ferry",
@@ -110,8 +110,8 @@ describe("formatStartupSummary", () => {
   it("已初始化:列出控制台、MCP、上传地址和各组件", () => {
     const text = formatStartupSummary(base);
     expect(text).toContain("Ferry 已启动");
-    expect(text).toContain("控制台    http://127.0.0.1:8081/console/");
-    expect(text).toContain("MCP       http://127.0.0.1:8081/mcp");
+    expect(text).toContain("控制台    http://127.0.0.1:18081/console/");
+    expect(text).toContain("MCP       http://127.0.0.1:18081/mcp");
     expect(text).toContain("agent 在 Docker 里时设 AGENT_URL");
     expect(text).toContain("登录网关  已就绪");
     expect(text).not.toContain("警告");
@@ -121,7 +121,7 @@ describe("formatStartupSummary", () => {
   it("未初始化:只列设置向导和设置码文件;有警告时列出", () => {
     const text = formatStartupSummary({ ...base, state: "setup", setupCodeFile: "./data/state/setup-code", gateway: undefined, warnings: ["未设置 SECRETS_KEY"] });
     expect(text).toContain("只开放设置向导");
-    expect(text).toContain("设置向导  http://127.0.0.1:8081/setup");
+    expect(text).toContain("设置向导  http://127.0.0.1:18081/setup");
     expect(text).toContain("./data/state/setup-code");
     expect(text).not.toContain("/console/");
     expect(text).not.toContain("登录网关");
@@ -137,8 +137,8 @@ describe("formatStartupSummary", () => {
   });
 
   it("设了 AGENT_URL:上传和 MCP 用它,不再提示", () => {
-    const text = formatStartupSummary({ ...base, agentUrl: "http://host.docker.internal:8081", localOnlyUpload: false, resumed: 2 });
-    expect(text).toContain("http://host.docker.internal:8081/uploads/…");
+    const text = formatStartupSummary({ ...base, agentUrl: "http://host.docker.internal:18081", localOnlyUpload: false, resumed: 2 });
+    expect(text).toContain("http://host.docker.internal:18081/uploads/…");
     expect(text).not.toContain("设 AGENT_URL");
     expect(text).toContain("继续执行 2 个");
   });
