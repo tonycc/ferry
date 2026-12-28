@@ -242,7 +242,7 @@ const monitor = new AppMonitor({
 });
 await monitor.init();
 // 应用文件空间的上限和用量(任务 5.11)
-const storage = new AppStorage({ store: storageStore, apps: store, platform: adapters.platform, notifier: notifications, alerts, audit });
+const storage = new AppStorage({ store: storageStore, apps: store, directory: adapters.directory, platform: adapters.platform, notifier: notifications, alerts, audit });
 await storage.init();
 const service: PublisherService = new PublisherService(store, engine, adapters, {
   appsDomain: instance.appsDomain,

@@ -186,7 +186,7 @@ export interface AppSettingsView {
   /** 每个应用的文件空间默认上限 */
   filesLimitBytes: number;
   /** 所有应用,占用多的在前 */
-  apps: (AppStorageView & { name: string; unpublished: boolean })[];
+  apps: (AppStorageView & { name: string; ownerName: string; unpublished: boolean })[];
 }
 
 /** 转交弹窗:现负责人和可以转给的在职同事 */
