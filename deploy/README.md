@@ -322,7 +322,7 @@ docker compose logs ferry
 
 ## 日常运维
 
-**看日志**:一期没有对外发通知的渠道,给负责人的通知和给管理员的告警都只在 Ferry 的日志里(已按 50MB × 10 份轮转)。
+**看日志**:通知和告警在控制台顶栏的铃铛里看,在“钉钉”页填了 AgentId 后还会推送到钉钉。Ferry 的日志里也有一份(已按 50MB × 10 份轮转)。
 
 ```bash
 docker compose logs -f ferry | grep '告警'
