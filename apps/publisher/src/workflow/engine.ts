@@ -1,5 +1,5 @@
 import { parseManifest } from "@ferry/manifest";
-import type { Adapters, Archive } from "../adapters/types";
+import type { Adapters, Archive, CommandResult } from "../adapters/types";
 import { memoryAuditLog, type AuditLog } from "../audit/log";
 import type { Alerts } from "../alerts";
 import { deployFailure, healthFailure, migrationFailure, scanFailure } from "./failures";
@@ -195,11 +195,11 @@ export class Engine {
       if (release.kind === "rollback") {
         await this.adapters.platform.setEnv(this.appId(app), { ...(await this.secretEnv(app)), ...this.ferryEnv(app) }, RESERVED_ENV_NAMES);
       }
-      const archive = await this.managedArchive(
-        await this.archive(release.appName, release.version),
-        release.manifest.template,
-      );
-      const result = await this.adapters.platform.deploy(this.appId(app), archive, { databaseId: app.platform.databaseId });
+      // 发布总是构建;回滚先试着切换到那个版本的镜像
+      const result =
+        release.kind === "rollback"
+          ? await this.redeploy(app, release.version, release.manifest.template)
+          : await this.build(app, release.version, release.manifest.template);
       if (!result.ok) {
         const failure: Failure = { kind: "fail", ...deployFailure(result.reason, release.manifest), logs: result.logs };
         // 启动即崩溃时新镜像已经替换了线上版本(Swarm 自己的回滚用的是同一个镜像标签,救不回来),
@@ -294,18 +294,34 @@ export class Engine {
     return { ...restored, message: "迁移前备份数据库失败,发布已停止:数据库没有改动,线上已恢复为上一个版本" };
   }
 
-  /** 新版本不可用时:有上一个可用版本就用保存的代码包把它重新部署回去(只回滚代码,不动数据库) */
+  /** 用保存的代码包构建并部署 */
+  private async build(app: AppRecord, version: string, template?: string): Promise<CommandResult> {
+    const archive = await this.managedArchive(await this.archive(app.name, version), template);
+    return this.adapters.platform.deploy(this.appId(app), archive, { databaseId: app.platform.databaseId });
+  }
+
+  /**
+   * 部署以前上线过的版本:镜像还在就直接切换(任务 5.3),不在了(被清理,或者是留镜像之前发布的)用代码包重新构建。
+   * 切换时部署平台出错也重新构建一次:恢复线上版本时应用正打不开,多一条路
+   */
+  private async redeploy(app: AppRecord, version: string, template?: string): Promise<CommandResult> {
+    try {
+      const switched = await this.adapters.platform.switchVersion(this.appId(app), version, { databaseId: app.platform.databaseId });
+      if (switched && (switched.ok || switched.reason !== "platform")) return switched;
+    } catch (err) {
+      console.error(`应用 ${app.name} 切换到版本 ${version} 的镜像出错,改为重新构建: ${(err as Error).message}`);
+    }
+    return this.build(app, version, template);
+  }
+
+  /** 新版本不可用时:有上一个可用版本就把它部署回去(只回滚代码,不动数据库) */
   private async restoreLive(app: AppRecord, failure: Failure): Promise<Failure> {
     if (!app.liveVersion) return failure;
     try {
       const liveRelease = (await this.store.listReleaseSummaries(app.name)).find(
         (r) => r.version === app.liveVersion && r.state === "LIVE",
       );
-      const previous = await this.managedArchive(
-        await this.archive(app.name, app.liveVersion),
-        liveRelease?.manifest.template,
-      );
-      const rollback = await this.adapters.platform.deploy(this.appId(app), previous, { databaseId: app.platform.databaseId });
+      const rollback = await this.redeploy(app, app.liveVersion, liveRelease?.manifest.template);
       if (!rollback.ok) {
         return {
           ...failure,

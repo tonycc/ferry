@@ -420,7 +420,47 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       expect(adapters.platform.calls).toHaveLength(0);
     });
 
-    it("新版本健康检查失败:用保存的代码包回滚到上一个版本", async () => {
+    it("新版本启动即崩溃:切换回上一个版本的镜像,不重新构建", async () => {
+      const { adapters, publish } = setup();
+      const v1 = await publish("v1");
+      adapters.platform.failDeployMarkers.add("bad");
+      adapters.platform.failDeployReason = "start";
+      expect((await publish("bad")).state).toBe("ROLLED_BACK");
+      expect(adapters.platform.calls.at(-1)).toBe(`switchVersion:${v1.version}`);
+      expect(adapters.platform.deployedVersion.get("app_2")).toBe(v1.version);
+    });
+
+    it("上一个版本的镜像不在了,或者切换时部署平台出错:用代码包重新构建", async () => {
+      const { adapters, publish } = setup();
+      const v1 = await publish("v1");
+      const { images } = adapters.platform;
+      adapters.health.healthy = false;
+
+      images.clear();
+      expect((await publish("v2")).state).toBe("ROLLED_BACK");
+      expect(adapters.platform.calls.at(-1)).toBe(`deploy:${v1.version}`);
+
+      adapters.platform.switchFailure = { ok: false, reason: "platform", logs: "" };
+      expect((await publish("v3")).state).toBe("ROLLED_BACK");
+      expect(adapters.platform.calls.at(-1)).toBe(`deploy:${v1.version}`);
+
+      adapters.platform.switchVersion = async () => {
+        throw new Error("Dokploy 连不上");
+      };
+      expect((await publish("v4")).error?.type).not.toBe("rollback_failed");
+      expect(adapters.platform.calls.at(-1)).toBe(`deploy:${v1.version}`);
+    });
+
+    it("每个应用只留最近 3 个上线版本的镜像,失败的版本不留", async () => {
+      const { adapters, publish } = setup();
+      const versions = [];
+      for (const marker of ["v1", "v2", "v3", "v4"]) versions.push((await publish(marker)).version);
+      adapters.health.healthy = false;
+      await publish("v5");
+      expect([...adapters.platform.images.get("app_2")!].sort()).toEqual(versions.slice(1).sort());
+    });
+
+    it("新版本健康检查失败:回滚到上一个版本", async () => {
       const { adapters, publish } = setup();
       const v1 = await publish("v1");
 
@@ -873,6 +913,7 @@ describe.each(storeCases("ferry_test_engine"))("存储:$name", (c) => {
       expect(adapters.platform.deployedVersion.get("app_2")).toBe(v1.version);
       expect(adapters.platform.calls.filter((c) => c.startsWith("runCommand"))).toHaveLength(migrationsBefore);
       expect(adapters.platform.calls.filter((c) => c.startsWith("backupDatabase"))).toHaveLength(backupsBefore);
+      expect(adapters.platform.calls.at(-1)).toBe(`switchVersion:${v1.version}`);
       const app = await store.getApp("ledger");
       expect(app?.liveVersion).toBe(v1.version);
       expect(app?.visibility).toBe("department");

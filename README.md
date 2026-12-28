@@ -121,6 +121,7 @@ Agent 连接 Ferry 时会自动收到内置使用说明并获取标准应用模�
 - **资源配额、代码包清理与备份**：
   - 每个应用及其数据库默认上限为 1 核 CPU、512 MB 内存（`APP_CPU_LIMIT`、`APP_MEMORY_LIMIT_MB`、`DB_CPU_LIMIT`、`DB_MEMORY_LIMIT_MB`，设为 `0` 不限制）。
   - 代码包默认存于 `ARCHIVE_DIR`（默认 `apps/publisher/data/archives`），单包上限 `MAX_ARCHIVE_MB`（默认 25 MB）。每次发布后自动清理旧包，保留线上版本、最近两个上线版本、进行中的版本以及 `ARCHIVE_GRACE_HOURS`（默认 24 小时）内上传的包。
+  - 每个应用保留最近 `APP_IMAGE_KEEP`（默认 3）个上线版本的镜像，回滚时直接切换、不重新构建。为此 **Ferry 会关掉 Dokploy 的每晚 Docker 清理、改由自己清理**，改回的办法见[部署指南](deploy/README.md)“镜像和每晚清理”。
   - 迁移前自动备份数据库到 Dokploy 服务器的 `/etc/dokploy/ferry-backups/<数据库>/`，每个数据库默认保留最新 `BACKUP_KEEP`（默认 5）份。
   - 每天凌晨 3 点后（北京时间）把在运行的应用数据库、Ferry 自己的数据库和代码包备份到同一目录下的 `daily/`，保留 `DAILY_BACKUP_KEEP_DAYS`（默认 14）天；磁盘剩余低于 `BACKUP_MIN_FREE_GB`（默认 5）时跳过并告警。恢复步骤见 [deploy/README.md](deploy/README.md)。
   - 完整配置项见 [apps/publisher/src/config.ts](apps/publisher/src/config.ts)。
@@ -234,7 +235,7 @@ flowchart LR
 
 **近期建议推进项**（详见[任务规划](docs/task-plan.md)）：
 已在生产环境全面使用（2026-12-11 确认），没有单独的试用阶段。
-1. 平台增强（M5）：按编号逐个做，下一个是回滚切换镜像（任务 5.3）。
+1. 平台增强（M5）：按编号逐个做，下一个是更新时请求不失败（任务 5.4）。
 2. 在企业服务器上实测防火墙规则（[deploy/firewall.example.sh](deploy/firewall.example.sh)），把企业环境的部署过程与结论补进文档；服务器不能访问外网时先做依赖镜像源（任务 1.2）。
 3. 异地 S3 备份与恢复演练（任务 3.4）。
 

@@ -216,7 +216,7 @@ describe("agent 接入", () => {
   });
 
   it("并发调用 prepareApp、publish 与 rollback 时严格互斥且不会突破在线应用配额", async () => {
-    const { service } = setup();
+    const { service, adapters } = setup();
 
     // 同一负责人并发 prepareApp 8 个不同应用(上限 maxAppsPerUser = 5):精确只有 5 个成功
     const prepared = await Promise.allSettled(
@@ -243,6 +243,12 @@ describe("agent 接入", () => {
 
     const v3 = await uploadVersion("tool-0");
     const v4 = await uploadVersion("tool-0");
+    // 三个请求都有结果之前,先进入执行的那个停在部署这一步,免得它跑完了别的才开始
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => (release = resolve));
+    const { deploy, switchVersion } = adapters.platform;
+    adapters.platform.deploy = async (...args) => (await gate, deploy.apply(adapters.platform, args));
+    adapters.platform.switchVersion = async (...args) => (await gate, switchVersion.apply(adapters.platform, args));
     const race = await Promise.allSettled([
       service.publish(alice, { name: "tool-0", version: v3 }),
       service.publish(alice, { name: "tool-0", version: v4 }),
@@ -252,6 +258,7 @@ describe("agent 接入", () => {
     const conflicts = race.filter((r) => r.status === "rejected" && String(r.reason.message).includes("还在进行中"));
     expect(succeeded).toHaveLength(1);
     expect(conflicts).toHaveLength(2);
+    release();
     await service.settle(succeeded[0]!.value.releaseId);
   });
 });

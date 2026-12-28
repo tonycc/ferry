@@ -71,6 +71,20 @@ export interface DeployPlatform {
    * 回滚也要传(回滚不经过建库那一步)
    */
   deploy(appId: string, archive: Archive, options?: { databaseId?: string }): Promise<CommandResult>;
+  /**
+   * 把应用切换到以前部署成功过的版本的镜像,不重新构建(任务 5.3)。部署成功的版本由 deploy 留下镜像。
+   * 这个版本的镜像已经不在了时返回 undefined,线上没有动过,调用方改用 deploy 重新构建
+   */
+  switchVersion(appId: string, version: string, options?: { databaseId?: string }): Promise<CommandResult | undefined>;
+  /** 只保留应用这些版本的镜像,其余版本的删掉;正在运行的镜像不受影响 */
+  pruneImages(appId: string, keep: string[]): Promise<void>;
+  /**
+   * 接管部署平台每晚的 Docker 清理:平台自己的清理会删掉所有没在运行的镜像,回滚就要重新构建。
+   * 平台的开着时关掉并返回 true;已经关了返回 false
+   */
+  takeOverDockerCleanup(): Promise<boolean>;
+  /** 每晚的 Docker 清理:退出的容器、没用的镜像和构建缓存,留下应用各版本的镜像。失败时抛错 */
+  cleanupDocker(): Promise<void>;
   /** 在应用容器里执行一条命令(用于数据库迁移) */
   runCommand(appId: string, command: string): Promise<CommandResult>;
   backupDatabase(databaseId: string): Promise<string>;
@@ -93,7 +107,7 @@ export interface DeployPlatform {
   /** 停止应用的服务(管理员停用时用),数据和配置保留 */
   stopApp(appId: string): Promise<void>;
   startApp(appId: string): Promise<void>;
-  /** 下线:删除应用(连同域名),等它的容器都停掉后返回 */
+  /** 下线:删除应用(连同域名和各版本的镜像),等它的容器都停掉后返回 */
   removeApp(appId: string): Promise<void>;
   /** 下线:停止数据库,数据保留;之后 createDatabase 会重新启动它 */
   stopDatabase(databaseId: string): Promise<void>;

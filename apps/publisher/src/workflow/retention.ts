@@ -1,4 +1,4 @@
-import type { ArchiveStore } from "../adapters/types";
+import type { ArchiveStore, DeployPlatform } from "../adapters/types";
 import { isTerminal } from "./states";
 import type { Store } from "./store";
 
@@ -39,4 +39,26 @@ export async function pruneArchives(
     removed.push(version);
   }
   return removed;
+}
+
+/**
+ * 清理一个应用不再需要的镜像(任务 5.3)。保留线上版本、最近上线过的版本(一共 keepVersions 个),
+ * 以及还在进行中的发布用到的版本。镜像清掉以后仍能回滚,只是要重新构建
+ */
+export async function pruneAppImages(
+  store: Store,
+  platform: Pick<DeployPlatform, "pruneImages">,
+  appName: string,
+  keepVersions: number,
+): Promise<void> {
+  const app = await store.getApp(appName);
+  if (!app?.platform.appId) return;
+  const releases = await store.listReleaseSummaries(appName);
+  const live = new Set(app.liveVersion ? [app.liveVersion] : []);
+  for (const release of releases) {
+    if (live.size >= keepVersions) break;
+    if (release.state === "LIVE") live.add(release.version);
+  }
+  const running = releases.filter((r) => !isTerminal(r.state)).map((r) => r.version);
+  await platform.pruneImages(app.platform.appId, [...new Set([...live, ...running])]);
 }

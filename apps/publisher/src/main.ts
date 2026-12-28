@@ -10,6 +10,7 @@ import { GitleaksScanner } from "./adapters/gitleaks";
 import { AuditLog } from "./audit/log";
 import { AccessLog } from "./access/log";
 import { DailyBackup } from "./backup/daily";
+import { DockerCleanup } from "./images/cleanup";
 import { Alerts } from "./alerts";
 import { AppMonitor } from "./monitor/app-monitor";
 import { MemoryOutageStore, type OutageStore } from "./monitor/store";
@@ -166,6 +167,7 @@ if (config.FERRY_PLATFORM === "dokploy") {
       backupKeep: config.BACKUP_KEEP,
       appLimits: limits(config.APP_CPU_LIMIT, config.APP_MEMORY_LIMIT_MB),
       databaseLimits: limits(config.DB_CPU_LIMIT, config.DB_MEMORY_LIMIT_MB),
+      keepImages: config.APP_IMAGE_KEEP > 0,
     },
   );
   const healthOptions = {
@@ -242,6 +244,7 @@ const service: PublisherService = new PublisherService(store, engine, adapters, 
   agentUrl,
   uploadTtlMs: config.UPLOAD_TTL_MINUTES * 60_000,
   archiveGraceMs: config.ARCHIVE_GRACE_HOURS * 3600_000,
+  imageKeep: config.APP_IMAGE_KEEP,
   templates,
   secretBox,
   audit,
@@ -539,6 +542,14 @@ if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "do
   const backup = () => void backups.tick().catch((err: Error) => server.log.error(`定时备份出错: ${err.message}`));
   setTimeout(backup, 5 * 60_000).unref();
   setInterval(backup, 3600_000).unref();
+}
+
+// 接管 Dokploy 的每晚 Docker 清理,留下应用各版本的镜像(任务 5.3)。每半小时查一次,到点才清理
+if ((instance.initialized || instance.switched) && config.FERRY_PLATFORM === "dokploy" && config.APP_IMAGE_KEEP > 0) {
+  const cleanup = new DockerCleanup({ platform: adapters.platform, alerts, log: { info: (m) => server.log.info(m) } });
+  const tick = () => void cleanup.tick().catch((err: Error) => server.log.error(`Docker 清理出错: ${err.message}`));
+  setTimeout(tick, 60_000).unref();
+  setInterval(tick, 30 * 60_000).unref();
 }
 
 // 后台低频检查新版本(生产版本且开启检查时):启动 2 分钟后静默查一次,之后每 24 小时一次;失败不发告警

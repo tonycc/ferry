@@ -29,5 +29,7 @@ COPY --from=deps /app/package.json /app/package-lock.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 COPY migrations ./migrations
+# Ferry 每晚清理镜像时留下带这个标记的(各版本的镜像留着回滚用)
+LABEL ferry.app=1
 USER node
 CMD ["node", "dist/server.js"]

@@ -62,6 +62,8 @@ export interface DokployPlatformOptions {
    */
   appsDomain?: string;
   databaseLimits?: ResourceLimits | null;
+  /** 部署成功的版本留下镜像,回滚时直接切换(任务 5.3)。false 时不留,回滚都重新构建。默认开启 */
+  keepImages?: boolean;
   sleep?: (ms: number) => Promise<void>;
   now?: () => Date;
 }
@@ -93,6 +95,11 @@ const BACKUP_SCHEDULE_PREFIX = "ferry-backup-";
 const NEVER = "0 0 1 1 *";
 /** 拼进备份脚本的名称只允许这些字符,防止注入 */
 const SAFE_NAME = /^[a-zA-Z0-9._-]+$/;
+/** 每个版本的镜像标签:<appName>:ferry-<版本> */
+const IMAGE_TAG_PREFIX = "ferry-";
+/** 模板的 Dockerfile 给应用镜像加的标记,每晚清理时留下带它的镜像 */
+export const APP_IMAGE_LABEL = "ferry.app";
+const IMAGE_MISSING = "FERRY_IMAGE_MISSING";
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 /** 定时备份的脚本输出里带这个前缀的一行是给 Ferry 读的结果 */
 const DAILY_MARK = "FERRY_DAILY_BACKUP";
@@ -293,6 +300,7 @@ export class DokployPlatform implements DeployPlatform {
   private readonly traefikContainer: string;
   private readonly appsDomain: string | undefined;
   private readonly databaseLimits: ResourceLimits | null;
+  private readonly keepImages: boolean;
   private readonly sleep: (ms: number) => Promise<void>;
   private readonly now: () => Date;
 
@@ -318,6 +326,7 @@ export class DokployPlatform implements DeployPlatform {
     this.appsDomain = options.appsDomain?.toLowerCase();
     if (!SAFE_NAME.test(this.traefikContainer)) throw new Error(`Traefik 容器名不合法: ${this.traefikContainer}`);
     this.databaseLimits = options.databaseLimits ?? null;
+    this.keepImages = options.keepImages ?? true;
     this.sleep = options.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)));
     this.now = options.now ?? (() => new Date());
   }
@@ -578,6 +587,149 @@ export class DokployPlatform implements DeployPlatform {
    */
   async deploy(appId: string, archive: Archive, options: { databaseId?: string } = {}): Promise<CommandResult> {
     const deadline = Date.now() + this.deployTimeoutMs;
+    const prepared = await this.prepareDeploy(appId, options.databaseId, deadline);
+    if ("problem" in prepared) return prepared.problem;
+    const { appName, network, seen, oldTasks } = prepared;
+
+    const form = new FormData();
+    form.set("applicationId", appId);
+    form.set("zip", new Blob([new Uint8Array(archive.zip)], { type: "application/zip" }), `${archive.version}.zip`);
+    await this.client.upload("application.dropDeployment", form);
+
+    for (;;) {
+      const current = (await this.deployments(appId)).find((d) => !seen.has(d.deploymentId));
+      if (current?.status === "done") {
+        const result = await this.waitForNewTask(appId, appName, oldTasks, deadline);
+        if (result.ok) {
+          await this.finishDeploy(network, options.databaseId);
+          await this.tagVersion(appName, archive.version);
+        }
+        return result;
+      }
+      if (current?.status === "error") {
+        const logs = await this.client.query<string>("deployment.readLogs", {
+          deploymentId: current.deploymentId,
+          tail: this.failureLogLines,
+        });
+        return { ok: false, reason: "build", logs };
+      }
+      if (Date.now() > deadline) return timeout(current ? "构建超时" : "上传后没有看到新的部署记录");
+      await this.sleep(this.pollIntervalMs);
+    }
+  }
+
+  /**
+   * 切换到以前部署成功的版本的镜像(任务 5.3)。Dokploy 更新服务时固定用 <appName>:latest,
+   * 所以先把 latest 指回那个版本的镜像,再用 application.reload 更新服务(带上现在的环境变量和资源上限)。
+   * reload 不构建、不拉取,也不排 Dokploy 的构建队列:别的应用正在构建时照样马上切换。
+   * 不改成让服务直接用版本标签:那样新版本启动即崩溃时 Swarm 会自己换回旧镜像,看起来像新版本部署成功了(实测)
+   */
+  async switchVersion(appId: string, version: string, options: { databaseId?: string } = {}): Promise<CommandResult | undefined> {
+    if (!this.keepImages) return undefined;
+    const deadline = Date.now() + this.deployTimeoutMs;
+    const app = await this.client.query<DokployApplication>("application.one", { applicationId: appId });
+    const image = versionImage(app.appName, version);
+    // 先看镜像在不在:不在的话什么都不动,让调用方重新构建
+    if (!(await this.imageExists(image))) return undefined;
+    const prepared = await this.prepareDeploy(appId, options.databaseId, deadline);
+    if ("problem" in prepared) return prepared.problem;
+    const { appName, network, oldTasks } = prepared;
+
+    await this.serverScript("ferry-image", "image-", `set -eu\ndocker tag ${image} ${appName}:latest`, `切换 ${appName} 的镜像失败`);
+    await this.client.mutate("application.reload", { applicationId: appId, appName });
+    const result = await this.waitForNewTask(appId, appName, oldTasks, deadline);
+    if (result.ok) await this.finishDeploy(network, options.databaseId);
+    return result;
+  }
+
+  private async imageExists(image: string): Promise<boolean> {
+    const script = `docker image inspect ${image} >/dev/null 2>&1 || echo ${IMAGE_MISSING}`;
+    const output = await this.serverScript("ferry-image", "image-", script, `检查镜像 ${image} 失败`);
+    return !output.split("\n").some((line) => line.trim() === IMAGE_MISSING);
+  }
+
+  /** 部署成功后给镜像打上版本标签。失败只记日志:应用已经可用,以后回滚到这个版本时重新构建 */
+  private async tagVersion(appName: string, version: string): Promise<void> {
+    if (!this.keepImages) return;
+    try {
+      await this.serverScript("ferry-image", "image-", `set -eu\ndocker tag ${appName}:latest ${versionImage(appName, version)}`, "打标签失败");
+    } catch (err) {
+      console.error(`${appName} 版本 ${version} 的镜像没有留下,回滚时要重新构建: ${(err as Error).message}`);
+    }
+  }
+
+  async pruneImages(appId: string, keep: string[]): Promise<void> {
+    if (!this.keepImages) return;
+    const { appName } = await this.client.query<DokployApplication>("application.one", { applicationId: appId });
+    await this.removeImages(appName, keep);
+  }
+
+  /**
+   * 删掉应用各版本的镜像标签,keep 里的版本留下。只去掉标签,正在运行的容器用的镜像 Docker 不会删。
+   * all:应用已经删除,连 latest 一起删
+   */
+  private async removeImages(appName: string, keep: string[], all = false): Promise<void> {
+    if (!SAFE_NAME.test(appName)) throw new Error(`应用服务名不合法: ${appName}`);
+    const kept = keep.map((version) => versionImage(appName, version));
+    const script = [
+      "set -eu",
+      `for image in $(docker image ls --format '{{.Repository}}:{{.Tag}}' --filter 'reference=${appName}:${all ? "*" : `${IMAGE_TAG_PREFIX}*`}'); do`,
+      ...(kept.length > 0 ? [`  case "$image" in ${kept.join("|")}) continue;; esac`] : []),
+      // --force:Swarm 会留着旧版本已退出的容器,不加就删不掉它们用过的镜像(实测)。还有容器在运行的,加了也不会删,跳过
+      '  if docker image rm --force "$image" >/dev/null; then echo "已删除 $image"; else echo "跳过 $image"; fi',
+      "done",
+    ].join("\n");
+    await this.serverScript("ferry-image", "image-", script, `清理 ${appName} 的旧镜像失败`);
+  }
+
+  async takeOverDockerCleanup(): Promise<boolean> {
+    const settings = await this.client.query<{ enableDockerCleanup?: boolean } | null>("settings.getWebServerSettings");
+    if (!settings?.enableDockerCleanup) return false;
+    await this.client.mutate("settings.updateDockerCleanup", { enableDockerCleanup: false });
+    return true;
+  }
+
+  /**
+   * 做的事和 Dokploy 自己的每晚清理一样(v0.31.3 的 utils/docker/utils.js),只是留下带 APP_IMAGE_LABEL 的镜像。
+   * 去掉标签后没人用的应用镜像(构建失败、被新版本顶掉的)没有名字,由第二条 image prune 删掉。
+   * Traefik 停着时不清理容器,免得把它删掉
+   */
+  async cleanupDocker(): Promise<void> {
+    const script = [
+      "set -eu",
+      `if [ "$(docker container inspect --format '{{.State.Running}}' ${this.traefikContainer} 2>/dev/null || echo true)" = true ]; then docker container prune --force; fi`,
+      `docker image prune --all --force --filter 'label!=${APP_IMAGE_LABEL}'`,
+      "docker image prune --force",
+      "docker builder prune --all --force",
+    ].join("\n");
+    await this.serverScript("ferry-docker-cleanup", "image-", script, "每晚的 Docker 清理失败");
+  }
+
+  /** 在 Dokploy 所在服务器上执行一段脚本,返回输出;失败时抛错,输出写进服务端日志 */
+  private async serverScript(command: string, kind: string, script: string, problem: string): Promise<string> {
+    const run = await this.runOnce(
+      {
+        name: this.nextScheduleName(`${BACKUP_SCHEDULE_PREFIX}${kind}`),
+        cronExpression: NEVER,
+        command,
+        script,
+        shellType: "bash",
+        scheduleType: "dokploy-server",
+        enabled: false,
+      },
+      { logsOnSuccess: true },
+    );
+    if (run.status === "done") return run.logs;
+    console.error(`${problem}:\n${run.logs}`);
+    throw new Error(problem);
+  }
+
+  /** 部署和切换镜像共同的准备:网络、资源上限,等之前的部署结束,记下现有的部署记录和容器 */
+  private async prepareDeploy(
+    appId: string,
+    databaseId: string | undefined,
+    deadline: number,
+  ): Promise<{ problem: CommandResult } | { appName: string; network?: string; seen: Set<string>; oldTasks: Set<string> }> {
     const app = await this.client.query<DokployApplication>("application.one", { applicationId: appId });
     const { appName, name } = app;
 
@@ -589,9 +741,9 @@ export class DokployPlatform implements DeployPlatform {
     if (this.isolateApps) {
       network = await this.appNetworkId(name);
       const problem = await this.ensureTraefikOn([appNetworkName(name)]);
-      if (problem) return { ok: false, reason: "platform", logs: problem };
-      if (options.databaseId) {
-        const db = await this.postgres(options.databaseId);
+      if (problem) return { problem: { ok: false, reason: "platform", logs: problem } };
+      if (databaseId) {
+        const db = await this.postgres(databaseId);
         if (!(db.networkIds ?? []).includes(network)) {
           await this.client.mutate("postgres.update", {
             postgresId: db.postgresId,
@@ -605,7 +757,7 @@ export class DokployPlatform implements DeployPlatform {
 
     let before = await this.deployments(appId);
     while (before.some((d) => d.status === "running")) {
-      if (Date.now() > deadline) return timeout("之前的部署一直没有结束");
+      if (Date.now() > deadline) return { problem: timeout("之前的部署一直没有结束") };
       await this.sleep(this.pollIntervalMs);
       before = await this.deployments(appId);
     }
@@ -622,34 +774,15 @@ export class DokployPlatform implements DeployPlatform {
         ? {}
         : { networkIds: [...new Set([...(app.networkIds ?? []), network])], detachDokployNetwork: true }),
     });
+    return { appName, seen, oldTasks, ...(network === undefined ? {} : { network }) };
+  }
 
-    const form = new FormData();
-    form.set("applicationId", appId);
-    form.set("zip", new Blob([new Uint8Array(archive.zip)], { type: "application/zip" }), `${archive.version}.zip`);
-    await this.client.upload("application.dropDeployment", form);
-
-    for (;;) {
-      const current = (await this.deployments(appId)).find((d) => !seen.has(d.deploymentId));
-      if (current?.status === "done") {
-        const result = await this.waitForNewTask(appId, appName, oldTasks, deadline);
-        // 新版本跑起来了,数据库可以离开 dokploy-network 了。失败只记日志:应用已经可用,下次部署再试
-        if (result.ok && network !== undefined && options.databaseId) {
-          await this.detachDatabase(options.databaseId).catch((err: Error) =>
-            console.error(`数据库 ${options.databaseId} 离开 dokploy-network 失败,下次部署再试: ${err.message}`),
-          );
-        }
-        return result;
-      }
-      if (current?.status === "error") {
-        const logs = await this.client.query<string>("deployment.readLogs", {
-          deploymentId: current.deploymentId,
-          tail: this.failureLogLines,
-        });
-        return { ok: false, reason: "build", logs };
-      }
-      if (Date.now() > deadline) return timeout(current ? "构建超时" : "上传后没有看到新的部署记录");
-      await this.sleep(this.pollIntervalMs);
-    }
+  /** 新版本跑起来了,数据库可以离开 dokploy-network 了。失败只记日志:应用已经可用,下次部署再试 */
+  private async finishDeploy(network: string | undefined, databaseId: string | undefined): Promise<void> {
+    if (network === undefined || !databaseId) return;
+    await this.detachDatabase(databaseId).catch((err: Error) =>
+      console.error(`数据库 ${databaseId} 离开 dokploy-network 失败,下次部署再试: ${err.message}`),
+    );
   }
 
   /**
@@ -930,6 +1063,8 @@ export class DokployPlatform implements DeployPlatform {
       if (Date.now() > deadline) throw new Error("部署平台上的应用已删除,但容器一直没有停止");
       await this.sleep(this.pollIntervalMs);
     }
+    // 重新发布时 Dokploy 会给新的服务名,这些镜像用不上了。删不掉只占磁盘,不影响下线
+    if (this.keepImages) await this.removeImages(appName, [], true).catch((err: Error) => console.error(err.message));
   }
 
   /** 停止数据库,数据卷保留(实测 postgres.stop 后状态变为 idle,重新部署后数据还在) */
@@ -1371,11 +1506,17 @@ export class DokployPlatform implements DeployPlatform {
 
 }
 
+/** 版本的镜像名,要拼进服务器上执行的脚本 */
+function versionImage(appName: string, version: string): string {
+  if (!SAFE_NAME.test(appName) || !SAFE_NAME.test(version)) throw new Error(`应用服务名或版本号不合法: ${appName} ${version}`);
+  return `${appName}:${IMAGE_TAG_PREFIX}${version}`;
+}
+
 function timeout(reason: string): CommandResult {
   return { ok: false, reason: "platform", logs: `部署平台:${reason},已等待超过上限` };
 }
 
-const EPHEMERAL_SERVER_SCHEDULE_NAME = /^(?:ferry-backup-(?:(?:delete|net|daily)-)?|ferry-command-logs-)(\d{10,})(?:-\d+)?$/;
+const EPHEMERAL_SERVER_SCHEDULE_NAME = /^(?:ferry-backup-(?:(?:delete|net|daily|image)-)?|ferry-command-logs-)(\d{10,})(?:-\d+)?$/;
 
 function isFerryServerSchedule(item: DokploySchedule): boolean {
   if (item.enabled === true) return false;
