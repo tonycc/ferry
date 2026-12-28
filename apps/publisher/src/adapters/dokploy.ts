@@ -1,6 +1,16 @@
 import { randomBytes } from "node:crypto";
+import {
+  APP_FILES_PATH,
+  deleteVolumeScript,
+  ensureVolumeScript,
+  FILES_BACKUP_DIR,
+  filesVolumeName,
+  parseUsage,
+  snapshotLines,
+  usageScript,
+} from "./app-files";
 import { DokployError, type DokployClient } from "./dokploy-client";
-import type { Archive, CommandResult, DeployPlatform, RuntimeStatus, ServiceRuntime } from "./types";
+import type { AppFilesUsage, Archive, CommandResult, DeployPlatform, RuntimeStatus, ServiceRuntime } from "./types";
 
 /**
  * 对接真实 Dokploy(v0.31.3 实测)。各接口的用法和坑见 docs/dokploy-findings.md。
@@ -34,7 +44,7 @@ export interface DokployPlatformOptions {
   postgresImage?: string;
   /**
    * 备份存放的目录(Dokploy 所在服务器上):迁移前备份在 <数据库服务名>/ 下,每天的定时备份在 <数据库服务名>/daily/ 下,
-   * Ferry 自己的在 _ferry-db/daily/、_ferry-archives/daily/ 下
+   * Ferry 自己的在 _ferry-db/daily/、_ferry-archives/daily/ 下,应用上传的文件在 _app-files/<应用名>/ 下
    */
   backupRoot?: string;
   /** 每个数据库保留最近几份备份,更早的在备份成功后删除 */
@@ -253,6 +263,7 @@ interface DokployApplication {
   appName: string;
   env: string | null;
   networkIds?: string[] | null;
+  mounts?: { type: string; volumeName: string | null; mountPath: string }[];
 }
 
 interface DokployNetwork {
@@ -732,6 +743,7 @@ export class DokployPlatform implements DeployPlatform {
   ): Promise<{ problem: CommandResult } | { appName: string; network?: string; seen: Set<string>; oldTasks: Set<string> }> {
     const app = await this.client.query<DokployApplication>("application.one", { applicationId: appId });
     const { appName, name } = app;
+    await this.mountFiles(app);
 
     // 网络隔离分几步,任何一步失败时线上的旧版本都还能用:
     // 1. 建好应用的网络,先把 Traefik 接进去(network.create 当场就建出 Docker 网络,实测),接不上就到此为止;
@@ -777,6 +789,43 @@ export class DokployPlatform implements DeployPlatform {
     return { appName, seen, oldTasks, ...(network === undefined ? {} : { network }) };
   }
 
+  /**
+   * 给应用挂上持久目录(任务 5.11)。发布、回滚、恢复上一个版本都经过这里;下线后重新发布时 Dokploy 上是新的应用,
+   * 同名的卷还在,挂回去文件就都在。管理员自己在 /data 上挂了别的,就不动它
+   */
+  private async mountFiles(app: DokployApplication): Promise<void> {
+    if (app.mounts?.some((m) => m.mountPath === APP_FILES_PATH)) return;
+    await this.serverScript("ferry-files", "files-", ensureVolumeScript(app.name), `准备应用 ${app.name} 的文件目录失败`);
+    await this.client.mutate("mounts.create", {
+      type: "volume",
+      volumeName: filesVolumeName(app.name),
+      mountPath: APP_FILES_PATH,
+      serviceType: "application",
+      serviceId: app.applicationId,
+    });
+  }
+
+  async measureAppFiles(): Promise<AppFilesUsage> {
+    const output = await this.serverScript("ferry-files", "files-", usageScript(), "统计应用文件占用失败");
+    const usage = parseUsage(output);
+    if (!usage) {
+      console.error(`统计应用文件占用的输出不对:\n${output}`);
+      throw new Error("统计应用文件占用失败");
+    }
+    return usage;
+  }
+
+  async dailyBackupFiles(name: string, day: string): Promise<void> {
+    if (!DAY.test(day)) throw new Error(`日期格式不对: ${day}`);
+    const script = ["set -euo pipefail", ...snapshotLines(this.backupRoot, name, `daily/${day}`)].join("\n");
+    await this.serverScript("ferry-files", "files-", script, `应用 ${name} 的文件定时备份失败`);
+  }
+
+  async deleteAppFiles(name: string): Promise<void> {
+    this.checkBackupRoot("删除");
+    await this.serverScript("ferry-files", "files-", deleteVolumeScript(this.backupRoot, name), "删除应用的文件失败,请查看 Ferry 的日志后重试");
+  }
+
   /** 新版本跑起来了,数据库可以离开 dokploy-network 了。失败只记日志:应用已经可用,下次部署再试 */
   private async finishDeploy(network: string | undefined, databaseId: string | undefined): Promise<void> {
     if (network === undefined || !databaseId) return;
@@ -814,8 +863,10 @@ export class DokployPlatform implements DeployPlatform {
   /**
    * 迁移前备份:在 Dokploy 所在服务器上对数据库容器执行 pg_dump,存为本机文件,返回文件路径。
    * 一期不做异地备份,见 docs/dokploy-findings.md。失败时抛错,发布终止,不会在没有备份的情况下迁移。
+   * 同时给应用的文件目录留一份同名的快照。先备份数据库、后复制文件:文件写入后不再改动、删除也是过一段时间才清理,
+   * 所以备份里的数据库记录的文件,快照里都有
    */
-  async backupDatabase(databaseId: string): Promise<string> {
+  async backupDatabase(databaseId: string, name: string): Promise<string> {
     const db = await this.postgres(databaseId);
     for (const value of [db.appName, db.databaseUser, db.databaseName]) {
       if (!SAFE_NAME.test(value)) throw new Error(`数据库名称含有不支持的字符,无法备份: ${databaseId}`);
@@ -837,6 +888,7 @@ export class DokployPlatform implements DeployPlatform {
       `echo "备份完成: ${file}"`,
       // 文件名以时间开头,按名称倒序即从新到旧;只保留最新的几份
       `ls -1 ${dir}/*.sql.gz | sort -r | tail -n +${this.backupKeep + 1} | xargs -r rm -f`,
+      ...snapshotLines(this.backupRoot, name, stamp, this.backupKeep),
     ].join("\n");
 
     // dokploy-server 类型执行的是 script 字段,command 只是占位
@@ -871,16 +923,16 @@ export class DokployPlatform implements DeployPlatform {
       "export LC_ALL=C",
       `mkdir -p ${root}`,
       "removed=0",
-      `for d in ${root}/*/daily; do`,
+      `for d in ${root}/*/daily ${root}/${FILES_BACKUP_DIR}/*/daily; do`,
       '  [ -d "$d" ] || continue',
-      // 只认定时备份自己的文件名(日期.sql.gz、日期.tar),按名称排序就是从旧到新
-      "  files=$(ls -1 \"$d\" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}\\.(sql\\.gz|tar)$' | sort || true)",
+      // 只认定时备份自己的文件名(日期.sql.gz、日期.tar,应用文件是名为日期的目录),按名称排序就是从旧到新
+      "  files=$(ls -1 \"$d\" | grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}(\\.sql\\.gz|\\.tar)?$' | sort || true)",
       '  newest=$(printf "%s\\n" "$files" | tail -n 1)',
       "  for f in $files; do",
-      `    if [ "$f" != "$newest" ] && [[ "\${f:0:10}" < "${input.beforeDay}" ]]; then rm -f -- "$d/$f"; removed=$((removed + 1)); fi`,
+      `    if [ "$f" != "$newest" ] && [[ "\${f:0:10}" < "${input.beforeDay}" ]]; then rm -rf -- "$d/$f"; removed=$((removed + 1)); fi`,
       "  done",
       "  for f in $(ls -1 \"$d\" | grep -E '\\.tmp$' || true); do",
-      `    [ "\${f:0:10}" = "${input.day}" ] || rm -f -- "$d/$f"`,
+      `    [ "\${f:0:10}" = "${input.day}" ] || rm -rf -- "$d/$f"`,
       "  done",
       "done",
       `echo "${DAILY_MARK} removed=$removed free_kb=$(df -Pk ${root} | awk 'NR==2 {print $4}')"`,
@@ -1035,6 +1087,11 @@ export class DokployPlatform implements DeployPlatform {
   }
 
   async startApp(appId: string): Promise<void> {
+    // 停用期间没有容器用这个卷,可能被人在 Dokploy 上“清理卷”删掉。Swarm 会自己重建一个,但属主是 root,应用写不进去
+    const app = await this.client.query<DokployApplication>("application.one", { applicationId: appId });
+    if (app.mounts?.some((m) => m.volumeName === filesVolumeName(app.name))) {
+      await this.serverScript("ferry-files", "files-", ensureVolumeScript(app.name), `准备应用 ${app.name} 的文件目录失败`);
+    }
     await this.client.mutate("application.start", { applicationId: appId });
   }
 
@@ -1516,7 +1573,7 @@ function timeout(reason: string): CommandResult {
   return { ok: false, reason: "platform", logs: `部署平台:${reason},已等待超过上限` };
 }
 
-const EPHEMERAL_SERVER_SCHEDULE_NAME = /^(?:ferry-backup-(?:(?:delete|net|daily|image)-)?|ferry-command-logs-)(\d{10,})(?:-\d+)?$/;
+const EPHEMERAL_SERVER_SCHEDULE_NAME = /^(?:ferry-backup-(?:(?:delete|net|daily|image|files)-)?|ferry-command-logs-)(\d{10,})(?:-\d+)?$/;
 
 function isFerryServerSchedule(item: DokploySchedule): boolean {
   if (item.enabled === true) return false;

@@ -302,6 +302,18 @@ patch_traefik_yml() {
     { print }
     END { if (pending != "") print pending }
   ' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  # Traefik 默认 60 秒内没收完请求就断开,网速慢的人传大文件传不完(应用单个文件最大 100 MB)
+  if ! grep -q respondingTimeouts "$file"; then
+    awk '
+      { print }
+      /^[[:space:]]+address:[[:space:]]*["'"'"']?:(80|443)["'"'"']?[[:space:]]*$/ {
+        indent = $0; sub(/address:.*/, "", indent)
+        print indent "transport:"
+        print indent "  respondingTimeouts:"
+        print indent "    readTimeout: 20m"
+      }
+    ' "$file" >"$file.tmp" && mv "$file.tmp" "$file"
+  fi
   # 去掉整个 certificatesResolvers 段(到下一个顶层键为止)
   awk '
     /^certificatesResolvers:/ { skip = 1; next }

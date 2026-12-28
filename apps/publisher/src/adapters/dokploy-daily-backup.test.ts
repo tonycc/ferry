@@ -21,7 +21,7 @@ case "$1 $2" in
       *name=^ledger-db-x1*) [ -e "$FAKE_STATE/no-db" ] || echo dbcid ;;
       *com.docker.compose.service=postgres*) [ -e "$FAKE_STATE/no-ferry-db" ] || echo pgcid ;;
     esac ;;
-  "inspect -f") [ -e "$FAKE_STATE/no-ferry" ] && exit 1; echo ferry-platform ;;
+  "inspect -f") [[ "$*" == *.Image* ]] && { echo sha256:dokploy; exit 0; }; [ -e "$FAKE_STATE/no-ferry" ] && exit 1; echo ferry-platform ;;
   "exec dbcid") [ -e "$FAKE_STATE/dump-fails" ] && { echo "pg_dump: connection failed" >&2; exit 1; }; echo "-- ledger dump" ;;
   "exec pgcid") echo "-- ferry dump" ;;
   "exec ferryc0ntainer")
@@ -30,6 +30,21 @@ case "$1 $2" in
     # GNU tar:打包时文件被改动或删掉,照样打包,退出码 1
     [ -e "$FAKE_STATE/tar-changed" ] && { echo "tar: ./a.zip: file changed as we read it" >&2; exit 1; }
     exit 0 ;;
+  # 应用文件(任务 5.11):卷是 $FAKE_STATE/vol-<应用名>,一次性容器里的脚本直接在本机跑
+  "volume inspect") [ -d "$FAKE_STATE/vol-\${3#ferry-files-}" ] ;;
+  "volume rm") rm -r "$FAKE_STATE/vol-\${3#ferry-files-}" ;;
+  "volume ls") ls "$FAKE_STATE" | sed -n 's/^vol-/ferry-files-/p'; echo other-volume ;;
+  "run --rm")
+    script=$(cat); vol=none
+    while [ "$1" != -s ]; do
+      if [[ "$1" =~ ^ferry-files-([a-z0-9-]+):/ferry-files:ro$ ]]; then vol="$FAKE_STATE/vol-\${BASH_REMATCH[1]}"; fi
+      if [[ "$1" =~ ^ferry-files-([a-z0-9-]+):/ferry-files/ ]]; then
+        vol="$FAKE_STATE/all"; mkdir -p "$vol"; ln -sfn "$FAKE_STATE/vol-\${BASH_REMATCH[1]}/" "$vol/ferry-files-\${BASH_REMATCH[1]}"
+      fi
+      shift
+    done
+    shift
+    bash -c "\${script//\\/ferry-files/$vol}" "\${@}" ;;
   *) echo "unexpected docker $*" >&2; exit 2 ;;
 esac
 `;
@@ -207,5 +222,89 @@ describe("每天的定时备份(在本机用 bash 跑生成的脚本)", () => {
     await expect(platform.dailyBackupSelf({ day: "2026-12-11", container: "x; rm -rf /", archiveDir: "/data" })).rejects.toThrow("容器名不合法");
     await expect(platform.dailyBackupSelf({ day: "2026-12-11", container: "ferryc0ntainer", archiveDir: "/data/../etc" })).rejects.toThrow("代码包目录不合法");
     expect(scripts).toHaveLength(runs);
+  });
+});
+
+// 脚本在 Dokploy 的容器(Debian)里执行,用的是 GNU 工具和 rsync;Mac 自带的参数不一样,只在 Linux(CI)上跑
+describe.skipIf(process.platform !== "linux")("应用文件目录的备份和统计(在本机用 bash 跑生成的脚本)", () => {
+  const volume = (app: string) => join(state, `vol-${app}`);
+  const backups = (app: string) => join(root, "_app-files", app);
+
+  it("每天的快照:每份都完整,没变的文件和上一份共用,只有新增的占空间;/data/tmp 不备份;这天已经有了就跳过", async () => {
+    touch(join(volume("ledger"), "files", "a.pdf"), "aaa");
+    touch(join(volume("ledger"), "tmp", "half"), "uploading");
+    await platform.dailyBackupFiles("ledger", "2026-12-10");
+    touch(join(volume("ledger"), "files", "b.pdf"), "bbb");
+    await platform.dailyBackupFiles("ledger", "2026-12-11");
+
+    const day = (d: string) => join(backups("ledger"), "daily", d);
+    expect(files(join(day("2026-12-10"), "files"))).toEqual(["a.pdf"]);
+    expect(files(join(day("2026-12-11"), "files"))).toEqual(["a.pdf", "b.pdf"]);
+    expect(files(day("2026-12-11"))).toEqual(["files"]);
+    expect(statSync(join(day("2026-12-11"), "files", "a.pdf")).ino).toBe(statSync(join(day("2026-12-10"), "files", "a.pdf")).ino);
+    expect(statSync(backups("ledger")).mode & 0o777).toBe(0o700);
+
+    // 应用删了文件,以前的快照里还在
+    rmSync(join(volume("ledger"), "files", "a.pdf"));
+    await platform.dailyBackupFiles("ledger", "2026-12-11");
+    await platform.dailyBackupFiles("ledger", "2026-12-12");
+    expect(files(join(day("2026-12-11"), "files"))).toEqual(["a.pdf", "b.pdf"]);
+    expect(files(join(day("2026-12-12"), "files"))).toEqual(["b.pdf"]);
+  });
+
+  it("还没有目录的应用什么都不做;名称和日期不安全时不执行", async () => {
+    await platform.dailyBackupFiles("static-site", "2026-12-11");
+    expect(existsSync(backups("static-site"))).toBe(false);
+    const runs = scripts.length;
+    await expect(platform.dailyBackupFiles("x; rm -rf /", "2026-12-11")).rejects.toThrow("应用名不合法");
+    await expect(platform.dailyBackupFiles("ledger", "../..")).rejects.toThrow("日期格式不对");
+    await expect(platform.deleteAppFiles("..")).rejects.toThrow("应用名不合法");
+    expect(scripts).toHaveLength(runs);
+  });
+
+  it("迁移前备份:数据库和文件各一份,时间相同;各自只留最近几份,和每天的共用没变的文件", async () => {
+    touch(join(volume("ledger"), "files", "a.pdf"), "aaa");
+    await platform.dailyBackupFiles("ledger", "2026-12-11");
+    const made: string[] = [];
+    for (let i = 0; i < 6; i++) {
+      made.push((await platform.backupDatabase("pg1", "ledger")).split("/").pop()!.replace(".sql.gz", ""));
+      await new Promise((r) => setTimeout(r, 2));
+    }
+    const kept = made.slice(1);
+    expect(files(join(root, "ledger-db-x1"))).toEqual(kept.map((s) => `${s}.sql.gz`));
+    expect(files(backups("ledger"))).toEqual([...kept, "daily"]);
+    expect(statSync(join(backups("ledger"), kept[4]!, "files", "a.pdf")).ino).toBe(
+      statSync(join(backups("ledger"), "daily", "2026-12-11", "files", "a.pdf")).ino,
+    );
+  });
+
+  it("清理:超过保留期的快照整个目录删掉,至少留最新一份;半截的也删掉", async () => {
+    for (const [app, name] of [["ledger", "2026-11-01"], ["ledger", "2026-12-10"], ["ledger", "2026-12-09.77.tmp"], ["ledger", "2026-12-11.88.tmp"], ["old", "2026-09-01"]] as const) {
+      touch(join(backups(app), "daily", name, "files", "a.pdf"));
+    }
+    touch(join(backups("ledger"), "2026-10-01T03-00-00-000Z", "files", "a.pdf"));
+    expect((await platform.prepareDailyBackup({ day: "2026-12-11", beforeDay: "2026-11-27" })).removed).toBe(1);
+    expect(files(join(backups("ledger"), "daily"))).toEqual(["2026-12-10", "2026-12-11.88.tmp"]);
+    expect(files(join(backups("old"), "daily"))).toEqual(["2026-09-01"]);
+    expect(files(backups("ledger"))).toEqual(["2026-10-01T03-00-00-000Z", "daily"]);
+  });
+
+  it("统计占用:每个应用一项,别的卷不算;一个目录都没有时是空的", async () => {
+    expect(await platform.measureAppFiles()).toEqual(new Map());
+    touch(join(volume("ledger"), "a"), "x".repeat(300_000));
+    touch(join(volume("crm-2"), "a"), "x");
+    // 假的卷是链接,du 只算链接本身:这里只看有哪些应用
+    expect([...(await platform.measureAppFiles()).keys()].sort()).toEqual(["crm-2", "ledger"]);
+  });
+
+  it("彻底删除:卷和它的全部备份都删掉,可以重复调用;别的应用的不动", async () => {
+    for (const app of ["ledger", "crm"]) {
+      touch(join(volume(app), "a"));
+      await platform.dailyBackupFiles(app, "2026-12-11");
+    }
+    await platform.deleteAppFiles("ledger");
+    await platform.deleteAppFiles("ledger");
+    expect([existsSync(volume("ledger")), existsSync(backups("ledger"))]).toEqual([false, false]);
+    expect([existsSync(volume("crm")), existsSync(backups("crm"))]).toEqual([true, true]);
   });
 });

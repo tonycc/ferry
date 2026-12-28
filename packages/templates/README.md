@@ -9,6 +9,8 @@ agent 为员工新建应用时,从这里的模板起步。模板定得越死,自
 - 提供健康检查接口(默认 `/healthz`),正常时返回 200。
 - 数据库连接串只从 `DATABASE_URL` 环境变量读取,不写在代码里。
 - 迁移命令可以重复执行:每次发布都会跑一遍。
+- 用户上传的文件存在 Ferry 给的持久目录里(`FERRY_DATA_DIR`),不要写到别的地方(换容器时会丢)。空间上限和已用多少,应用后端带着
+  `FERRY_APP_TOKEN` 查 `FERRY_STORAGE_URL`,返回 `{ limitBytes, usedBytes, measuredAt }`。写法见 `node-postgres/src/files.ts`。
 - 不要自己做注册登录。访问应用前 Ferry 的登录网关已经确认了访问者是谁,并按应用的可见范围放行,
   放行时把访问者身份放在请求头里:`X-Ferry-User-Id`(用户 ID)、`X-Ferry-User-Name`(姓名,UTF-8 百分号编码,
   用 `decodeURIComponent` 解码)、`X-Ferry-User-Departments`(所属部门 ID,逗号分隔)、`X-Ferry-User-Department-Names`(部门名称,和 ID 一一对应,每个名称单独百分号编码,逗号分隔)、`X-Ferry-App-Owner-Id`(应用当前负责人的用户 ID,转交后自动换成新负责人)。示例见 `node-postgres/src/server.ts` 的 `visitor()`;静态页面用 `fetch("/whoami")`,见 `static/public/app.js`。

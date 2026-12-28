@@ -116,6 +116,7 @@ export class FakePlatform implements DeployPlatform {
   async deploy(appId: string, archive: Archive, options: { databaseId?: string } = {}): Promise<CommandResult> {
     this.calls.push(`deploy:${archive.version}`);
     this.deployedWithDatabase.push(options.databaseId);
+    this.mountFiles(appId);
     const content = archive.zip.toString("latin1");
     if ([...this.failDeployMarkers].some((marker) => content.includes(marker))) {
       return { ok: false, reason: this.failDeployReason, logs: "error: build failed\nnpm ERR! missing script: build" };
@@ -134,6 +135,7 @@ export class FakePlatform implements DeployPlatform {
     if (!this.images.get(appId)?.has(version)) return undefined;
     this.calls.push(`switchVersion:${version}`);
     this.deployedWithDatabase.push(options.databaseId);
+    this.mountFiles(appId);
     if (this.switchFailure) return this.switchFailure;
     this.deployedVersion.set(appId, version);
     return { ok: true };
@@ -164,7 +166,28 @@ export class FakePlatform implements DeployPlatform {
     return this.failMigrate ? { ok: false, reason: "command", logs: "relation \"items\" already exists" } : { ok: true };
   }
 
-  async backupDatabase(databaseId: string): Promise<string> {
+  /** 应用名 → 文件目录占用的字节数;部署时建(和真实平台一样),下线后还在 */
+  readonly files = new Map<string, number>();
+
+  async measureAppFiles(): Promise<Map<string, number>> {
+    return new Map(this.files);
+  }
+
+  async dailyBackupFiles(name: string, day: string): Promise<void> {
+    if (this.files.has(name)) await this.recordDaily(`files:${name}`, day);
+  }
+
+  async deleteAppFiles(name: string): Promise<void> {
+    this.calls.push(`deleteAppFiles:${name}`);
+    this.files.delete(name);
+    this.dailyBackups.delete(`files:${name}`);
+  }
+
+  private mountFiles(appId: string): void {
+    for (const [name, id] of this.apps) if (id === appId && !this.files.has(name)) this.files.set(name, 0);
+  }
+
+  async backupDatabase(databaseId: string, _name: string): Promise<string> {
     this.calls.push(`backupDatabase:${databaseId}`);
     return this.id("backup");
   }

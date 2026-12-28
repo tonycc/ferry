@@ -20,7 +20,11 @@ function fakeDokploy(overrides: Record<string, Handler>) {
     calls.push({ procedure, input, request });
     const handler = handlers[procedure];
     if (!handler) return new Response(`no handler for ${procedure}`, { status: 404 });
-    const result = await handler(input, request);
+    let result = await handler(input, request);
+    // 默认已经挂好文件目录(任务 5.11);要测挂载过程的自己给 mounts
+    if (procedure === "application.one" && result && !(result instanceof Response) && !("mounts" in (result as object))) {
+      result = { ...(result as object), mounts: [{ type: "volume", volumeName: "ferry-files-ledger", mountPath: "/data" }] };
+    }
     if (result instanceof Response) return result;
     return new Response(result === undefined ? "" : JSON.stringify(result), { status: 200 });
   };
@@ -660,7 +664,7 @@ describe("DokployPlatform:数据库、命令、备份", () => {
       "schedule.delete": () => true,
     });
     const platform = new DokployPlatform(client, { isolateApps: false, now: () => new Date("2026-11-17T08:00:00.000Z") });
-    const file = await platform.backupDatabase("pg1");
+    const file = await platform.backupDatabase("pg1", "ledger");
     expect(file).toBe("/etc/dokploy/ferry-backups/ledger-db-x1/2026-11-17T08-00-00-000Z.sql.gz");
     const input = called("schedule.create")[0]?.input;
     expect(input).toMatchObject({ scheduleType: "dokploy-server", shellType: "bash", enabled: false });
@@ -687,7 +691,7 @@ describe("DokployPlatform:数据库、命令、备份", () => {
     const original = console.error;
     console.error = (...args: unknown[]) => errors.push(args);
     try {
-      await expect(platform.backupDatabase("pg1")).rejects.toThrow("迁移前备份数据库失败");
+      await expect(platform.backupDatabase("pg1", "ledger")).rejects.toThrow("迁移前备份数据库失败");
     } finally {
       console.error = original;
     }
@@ -695,8 +699,63 @@ describe("DokployPlatform:数据库、命令、备份", () => {
     expect(called("schedule.delete")).toHaveLength(1);
 
     pg = { ...PG, databaseUser: "app; rm -rf /" };
-    await expect(platform.backupDatabase("pg1")).rejects.toThrow("不支持的字符");
+    await expect(platform.backupDatabase("pg1", "ledger")).rejects.toThrow("不支持的字符");
     expect(called("schedule.create")).toHaveLength(1);
+  });
+});
+
+describe("DokployPlatform:应用的文件目录(任务 5.11)", () => {
+  function filesPlatform(mounts: unknown[], runStatus = "done") {
+    let deployed = false;
+    return fakeDokploy({
+      "application.one": () => ({ applicationId: "a1", name: "ledger", appName: "ledger-x1", env: null, mounts }),
+      "mounts.create": () => ({ mountId: "m1" }),
+      "schedule.create": () => ({ scheduleId: "s1" }),
+      "schedule.runManually": () => ({ status: runStatus, deploymentId: "r1" }),
+      "schedule.delete": () => true,
+      "deployment.readLogs": () => "",
+      "deployment.all": () => (deployed ? [{ deploymentId: "d1", status: "done" }] : []),
+      "application.dropDeployment": () => (deployed = true),
+      "application.start": () => true,
+      "docker.getServiceContainersByAppName": () => (deployed ? NEW_TASK_RUNNING() : []),
+    });
+  }
+
+  it("部署前先建好卷再挂到 /data;已经挂了的不再动", async () => {
+    const first = filesPlatform([]);
+    expect(await first.platform.deploy("a1", ARCHIVE)).toEqual({ ok: true });
+    expect(first.called("mounts.create").map((c) => c.input)).toEqual([
+      { type: "volume", volumeName: "ferry-files-ledger", mountPath: "/data", serviceType: "application", serviceId: "a1" },
+    ]);
+    expect(String(first.called("schedule.create")[0]?.input.script)).toContain("docker volume create ferry-files-ledger");
+    const order = first.calls.map((c) => c.procedure);
+    expect(order.indexOf("schedule.create")).toBeLessThan(order.indexOf("mounts.create"));
+    expect(order.indexOf("mounts.create")).toBeLessThan(order.indexOf("application.dropDeployment"));
+
+    const again = filesPlatform([{ type: "volume", volumeName: "ferry-files-ledger", mountPath: "/data" }]);
+    expect(await again.platform.deploy("a1", ARCHIVE)).toEqual({ ok: true });
+    expect(again.called("mounts.create")).toEqual([]);
+  });
+
+  it("卷建不好时不部署", async () => {
+    const { platform, called } = filesPlatform([], "error");
+    const original = console.error;
+    console.error = () => {};
+    try {
+      await expect(platform.deploy("a1", ARCHIVE)).rejects.toThrow("准备应用 ledger 的文件目录失败");
+    } finally {
+      console.error = original;
+    }
+    expect([called("mounts.create"), called("application.dropDeployment")]).toEqual([[], []]);
+  });
+
+  it("恢复停用的应用前确认卷还在、应用能写", async () => {
+    const mounted = filesPlatform([{ type: "volume", volumeName: "ferry-files-ledger", mountPath: "/data" }]);
+    await mounted.platform.startApp("a1");
+    expect(mounted.calls.map((c) => c.procedure).filter((p) => p === "schedule.create" || p === "application.start")).toEqual(["schedule.create", "application.start"]);
+    const old = filesPlatform([]);
+    await old.platform.startApp("a1");
+    expect(old.called("schedule.create")).toEqual([]);
   });
 });
 
@@ -1221,7 +1280,7 @@ describe("网络隔离", () => {
       sleep: async () => {},
       now: () => new Date(nowMs),
     });
-    const backupTask = platform.backupDatabase("pg1");
+    const backupTask = platform.backupDatabase("pg1", "ledger");
     await createStarted;
 
     // 先测 minAgeMs=0(启动模式):creatingName 因前置登记不会被误删

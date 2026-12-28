@@ -65,9 +65,8 @@ export interface DeployPlatform {
    * (发布时用它移除控制台上删掉的密钥:Ferry 是应用环境变量唯一的写入方)
    */
   setEnv(appId: string, env: Record<string, string>, keep?: readonly string[]): Promise<void>;
-  /** 上传代码包并构建部署,结束后才返回 */
   /**
-   * 部署一个代码包。databaseId 是应用的数据库:网络隔离时数据库要和应用一起挪进应用自己的网络,
+   * 上传代码包并构建部署,结束后才返回。应用的文件目录(任务 5.11)在这时挂到 /data。databaseId 是应用的数据库:网络隔离时数据库要和应用一起挪进应用自己的网络,
    * 回滚也要传(回滚不经过建库那一步)
    */
   deploy(appId: string, archive: Archive, options?: { databaseId?: string }): Promise<CommandResult>;
@@ -87,7 +86,8 @@ export interface DeployPlatform {
   cleanupDocker(): Promise<void>;
   /** 在应用容器里执行一条命令(用于数据库迁移) */
   runCommand(appId: string, command: string): Promise<CommandResult>;
-  backupDatabase(databaseId: string): Promise<string>;
+  /** 迁移前备份数据库,同时给应用 name 的文件目录留一份同样时间的快照。返回备份的位置 */
+  backupDatabase(databaseId: string, name: string): Promise<string>;
   /**
    * 每天定时备份(任务 2.16)的一轮开始前调用:清掉 beforeDay(YYYY-MM-DD)之前的定时备份,
    * 每个目录至少留最新一份,迁移前备份不动;返回删掉的文件数和备份目录所在磁盘的剩余空间(字节)
@@ -95,6 +95,15 @@ export interface DeployPlatform {
   prepareDailyBackup(input: { day: string; beforeDay: string }): Promise<{ removed: number; freeBytes: number }>;
   /** 把数据库备份成 day 这天的定时备份(和迁移前备份分开放);这天已经有了就不再备份。失败时抛错 */
   dailyBackupDatabase(databaseId: string, day: string): Promise<void>;
+  /**
+   * 把应用的文件目录(任务 5.11)备份成 day 这天的定时备份,只存新增和改动的文件;这天已经有了、应用还没有目录时什么都不做。
+   * 要在备份完它的数据库之后调用:这样备份里的数据库记录的文件都在
+   */
+  dailyBackupFiles(name: string, day: string): Promise<void>;
+  /** 每个应用的文件目录实际占用的磁盘(含已下线的应用) */
+  measureAppFiles(): Promise<AppFilesUsage>;
+  /** 管理员删除应用时:删掉文件目录和它的全部备份。要先删掉应用;已经删掉的不报错 */
+  deleteAppFiles(name: string): Promise<void>;
   /**
    * 把 Ferry 自己的数据库和代码包备份成 day 这天的定时备份;这天已经有了就不再备份。
    * container 是 Ferry 自己的容器(按它的 docker compose 项目找数据库容器),archiveDir 是代码包在容器里的目录。
@@ -131,6 +140,9 @@ export interface DeployPlatform {
    */
   cleanupServerSchedules(options?: { minAgeMs?: number }): Promise<number>;
 }
+
+/** 应用名 → 文件目录占用的字节数 */
+export type AppFilesUsage = Map<string, number>;
 
 /** 代码包存储:每次上传保存一份,部署和回滚时取回,按保留规则清理 */
 export interface ArchiveStore {

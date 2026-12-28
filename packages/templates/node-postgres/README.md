@@ -7,6 +7,7 @@ TypeScript(Node.js 标准库的 http 模块)加 PostgreSQL 的网页应用。适
 - `app.yaml`:发布清单。`name` 改成应用名,`visibility` 改成用户选定的可见范围(self 仅自己、department 本部门、company 全公司;后两档第一次上线后要用户在 Ferry 网页上确认才生效)。
 - `src/server.ts`:应用代码。`/healthz` 是健康检查接口,要保留,数据库连不上时返回非 200。
 - `src/notify.ts`:给同事发钉钉工作通知的 `notify(收件人 ID 数组, 正文, 链接?)`,由 Ferry 代发。用不到时可以删掉。
+- `src/files.ts`:保存、下载、删除用户上传的文件。用不到时连同 `migrations/003_files.sql`、`server.ts` 里的 `/files` 部分一起删掉。
 - `src/migrate.ts`:执行迁移的脚本,每次发布都会运行,一般不用改。
 - `migrations/`:数据库结构变更,按文件名顺序执行,每个文件只执行一次。改表结构时新增一个文件(如 `002_add_amount.sql`),不要改已经发布过的文件。
 - `package.json`:依赖。运行时用的写在 `dependencies`,只在编译时用的(类型定义等)写在 `devDependencies`,版本号要真实存在。
@@ -35,13 +36,16 @@ npm install && npm run build
   负责人始终是管理员(请求头 `X-Ferry-App-Owner-Id` 和访问者 ID 相同);管理员在 `/members` 页面里搜同事
   (页面调用 Ferry 的 `/__ferry/users`)、分配角色;不在成员表里的人只能看。权限在服务端每个接口里判断。
   用不到角色时可以删掉这部分;角色名和各接口要求的角色按需要改。
-- 修改数据的请求(POST、PUT、DELETE 等)只接受本应用页面发来的 JSON:页面里调用时带上 `content-type: application/json`。
+- 修改数据的请求(POST、PUT、DELETE 等)只接受本应用页面发来的 JSON 或文件内容:页面里调用时带上 `content-type: application/json`(上传文件时是 `application/octet-stream`)。
   所有员工应用在同一个上级域名下,别的应用的页面也能带着访问者的登录状态发请求,`server.ts` 的 `fromOwnPage()` 统一拦下这类请求,不要去掉。
-- 上传的文件存进数据库(附件表的 bytea 列),不要写本地磁盘:每次发布、回滚、重启都会换新容器,磁盘上的文件会全部丢失。
-  页面把文件读成 base64 放在 JSON 里提交;单个文件不超过 10 MB,页面和服务端都检查。
-  下载走应用自己的接口并检查权限,都带 `X-Content-Type-Options: nosniff`。只有 png、jpeg、gif、webp 图片可以直接显示(Content-Type 由服务端从这四个里取);
-  其他文件(包括 SVG、HTML)带 `Content-Disposition: attachment`、Content-Type 用 `application/octet-stream`;
-  中文文件名写成 `attachment; filename*=UTF-8''${encodeURIComponent(文件名)}`,直接写 `filename="中文名"` 会报错。
+- 上传的文件用 `src/files.ts`:内容存在 Ferry 给的持久目录里(环境变量 `FERRY_DATA_DIR`,换容器、下线后再发布都不会丢),
+  文件名、大小、上传人存在 `files` 表里(`migrations/003_files.sql`)。`server.ts` 里的 `/files` 页面和 `/api/files` 接口是示例,按业务改权限和页面。
+  不要把文件内容存进数据库,也不要写到别的目录(换容器时会丢)。
+  - 页面把文件直接作为请求体发送,`content-type` 用 `application/octet-stream`,不转 base64、不用 `FormData`(`fromOwnPage()` 会拒绝)。
+  - 单个文件不超过 100 MB。应用的总空间有上限,由平台管理员设置,`saveFile()` 每次上传时向 Ferry 查;到了上限只是不能再上传。
+  - 文件写好后不再改动,替换就是上传新的、删掉旧的;删除后过 7 天才真正清理。这样用备份恢复数据后,文件和数据库对得上。
+  - 下载用 `sendFile()`,调用前检查权限:png、jpeg、gif、webp 图片直接显示,其他文件(包括 SVG、HTML)一律下载。
+  - 本地运行时文件存在系统的临时目录里,不检查总空间。
 - 钉钉通知:在服务端调用 `src/notify.ts` 的 `notify()`,收件人用 Ferry 用户 ID(存下来的 `X-Ferry-User-Id`,
   或成员页查到的 ID),只发得到能打开这个应用的在职同事。不要让用户去建钉钉群机器人。
   `notify()` 发不出去时只返回 `ok: false`,不抛错;不要让通知失败影响保存、审批这些操作。

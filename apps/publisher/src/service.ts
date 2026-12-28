@@ -26,6 +26,7 @@ import { MAX_SECRETS_PER_APP, validateSecretName, validateSecretValue, type Secr
 import { memoryAuditLog, type AuditLog } from "./audit/log";
 import type { AccessLog } from "./access/log";
 import type { Alerts } from "./alerts";
+import type { AppStorage } from "./storage/app-storage";
 import type { Outage } from "./monitor/store";
 import type { AuditAction } from "./audit/store";
 
@@ -53,6 +54,8 @@ export interface ServiceConfig {
   access?: Pick<AccessLog, "lastAccess" | "forget">;
   /** 给平台管理员的告警(应用改为全公司可见时用);不传时不告警 */
   alerts?: Pick<Alerts, "send">;
+  /** 应用文件空间(任务 5.11):删除应用时清掉它的上限和用量记录 */
+  storage?: Pick<AppStorage, "forget">;
   /** 线上应用监控(任务 5.1):应用当前的故障;不传时不显示 */
   outageOf?: (appName: string) => Outage | undefined;
   now?: () => Date;
@@ -1134,7 +1137,7 @@ export class PublisherService {
   }
 
   /**
-   * 管理员彻底删除应用:删除部署平台上的应用、数据库(连同数据卷和迁移前备份)和项目,
+   * 管理员彻底删除应用:删除部署平台上的应用、数据库(连同数据卷和备份)、文件目录(连同备份)和项目,
    * 删除代码包和全部记录,释放应用名。数据无法恢复。
    * 只能删除已下线或已停用的应用:在线的应用要先停用,免得误删正在使用的应用。
    * 每删完一类资源就记下来,中途失败时再删一次会接着做完
@@ -1189,6 +1192,8 @@ export class PublisherService {
         app.platform = { ...app.platform, databaseId: undefined };
         await this.store.saveApp(app);
       }
+      // 文件目录(任务 5.11)按应用名找:从没发布过的没有,重试时已经删掉的不报错
+      await platform.deleteAppFiles(app.name);
       // 应用和数据库都删掉后才能删它们的网络;网络按应用名找,重试时已经删掉的不报错
       await platform.deleteAppNetwork(app.name);
       if (app.platform.projectId) {
@@ -1199,6 +1204,7 @@ export class PublisherService {
       await this.adapters.archives.removeAll(app.name);
       await this.store.deleteApp(app.name);
       this.config.access?.forget(app.name);
+      await this.config.storage?.forget(app.name);
       // 删除已经完成,通知发不出去不影响结果,只记日志
       await this.adapters.notifier
         .notify(app.ownerId, { kind: "app.deleted", message: `应用 ${app.name} 已被管理员删除,数据已清除,应用名已释放`, appName: app.name })
@@ -1584,11 +1590,11 @@ export class PublisherService {
     return (await this.store.listApps()).map((app) => app.name);
   }
 
-  /** 每天定时备份的应用:有数据库、没下线的(停用的应用数据库还在运行,也备份) */
-  async backupTargets(): Promise<{ name: string; databaseId: string }[]> {
-    return (await this.store.listApps()).flatMap((app) =>
-      app.platform.databaseId && !app.unpublishedAt ? [{ name: app.name, databaseId: app.platform.databaseId }] : [],
-    );
+  /** 每天定时备份的应用:部署过、没下线的(停用的应用数据库还在运行,也备份)。没有数据库的只备份文件目录 */
+  async backupTargets(): Promise<{ name: string; databaseId?: string }[]> {
+    return (await this.store.listApps())
+      .filter((app) => (app.platform.databaseId || app.platform.appId) && !app.unpublishedAt)
+      .map((app) => ({ name: app.name, ...(app.platform.databaseId ? { databaseId: app.platform.databaseId } : {}) }));
   }
 
   /** 网关用:应用当前允许的健康检查路径集合(正在验证或线上 LIVE 版本,忽略失败/已回滚记录,缓存在内存里) */

@@ -217,7 +217,7 @@ describe.skipIf(!enabled)("Dokploy 适配器(真实实例)", () => {
     const cid = docker("ps", "-q", "-f", `name=^${dbAppName}\\.`).trim().split("\n")[0]!;
     docker("exec", cid, "psql", "-U", "app", "-d", "app", "-qc", "create table items(title text); insert into items values ('before migration')");
 
-    const file = await platform.backupDatabase(databaseId!);
+    const file = await platform.backupDatabase(databaseId!, NAME);
     expect(file).toMatch(new RegExp(`^/etc/dokploy/ferry-backups/${dbAppName}/.+\\.sql\\.gz$`));
     const dump = inDokployDir(`gunzip -c /x/${file.slice("/etc/dokploy/".length)}`);
     expect(dump).toContain("CREATE TABLE public.items");
@@ -226,8 +226,8 @@ describe.skipIf(!enabled)("Dokploy 适配器(真实实例)", () => {
     expect(inDokployDir(`ls /x/ferry-backups/${dbAppName}`)).not.toContain(".tmp");
 
     // 只保留最新的 2 份(backupKeep: 2)
-    const second = await platform.backupDatabase(databaseId!);
-    const third = await platform.backupDatabase(databaseId!);
+    const second = await platform.backupDatabase(databaseId!, NAME);
+    const third = await platform.backupDatabase(databaseId!, NAME);
     const left = inDokployDir(`ls /x/ferry-backups/${dbAppName}`).trim().split("\n").sort();
     expect(left).toEqual([second, third].map((f) => f.split("/").pop()).sort());
   }, 3 * 60_000);

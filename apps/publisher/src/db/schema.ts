@@ -463,3 +463,31 @@ export const appOutages = pgTable("app_outages", {
   /** 告警平台管理员的时间;还没告警时为空 */
   escalatedAt: timestamp("escalated_at", { withTimezone: true }),
 });
+
+/**
+ * 应用文件目录(任务 5.11)的上限和用量,见 storage/store.ts。不引用 apps,也不放进 apps 表:
+ * 统计和发布各写各的
+ */
+export const appStorage = pgTable("app_storage", {
+  appName: text("app_name").primaryKey(),
+  /** 管理员给这个应用单独设的上限;为空时用默认的 */
+  limitBytes: bigint("limit_bytes", { mode: "number" }),
+  usedBytes: bigint("used_bytes", { mode: "number" }),
+  measuredAt: timestamp("measured_at", { withTimezone: true }),
+  /** 已经通知过负责人到了百分之几 */
+  notifiedPercent: integer("notified_percent").notNull().default(0),
+  /** 已经告警管理员“超过上限”,还没恢复 */
+  alerted: boolean("alerted").notNull().default(false),
+});
+
+/** “应用配置”页的设置(单行) */
+export const appSettings = pgTable(
+  "app_settings",
+  {
+    id: integer("id").primaryKey().default(1),
+    /** 每个应用的文件目录默认上限 */
+    defaultFilesLimitBytes: bigint("default_files_limit_bytes", { mode: "number" }),
+    updatedAt: timestamp("updated_at", { withTimezone: true }).notNull().defaultNow(),
+  },
+  (t) => [check("app_settings_single_row", sql`${t.id} = 1`)],
+);
